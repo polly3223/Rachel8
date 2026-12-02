@@ -195,18 +195,18 @@ export async function getHubSnapshot(
     .all() as RawRunRow[];
 
   const allWorkers = workerBoard(options.store, String(options.ownerId)) as RawWorkerRow[];
-  const activeWorkers = allWorkers.filter((worker) => ACTIVE_STATES.has(worker.state));
-  const recentWorkers = allWorkers.filter((worker) => !ACTIVE_STATES.has(worker.state)).slice(0, 5);
-  const workers: WorkerSummary[] = [...activeWorkers, ...recentWorkers].map((worker) => ({
-    id: worker.id,
-    name: worker.name,
-    state: worker.state,
-    activity: worker.activity,
-    turns: worker.turns,
-    maxTurns: worker.max_turns,
-    stopped: Boolean(worker.stopped),
-    reviewState: worker.review_state,
-  }));
+  const workers: WorkerSummary[] = allWorkers
+    .filter((worker) => ACTIVE_STATES.has(worker.state))
+    .map((worker) => ({
+      id: worker.id,
+      name: worker.name,
+      state: worker.state,
+      activity: worker.activity,
+      turns: worker.turns,
+      maxTurns: worker.max_turns,
+      stopped: Boolean(worker.stopped),
+      reviewState: worker.review_state,
+    }));
 
   const taskRows = options.store.db
     .query("SELECT id, name, type, cron, timezone, next_run FROM tasks WHERE enabled=1 ORDER BY next_run")

@@ -487,7 +487,7 @@ function renderStatus(snapshot: HubSnapshot): void {
 
   workersCount.textContent = String(status.workers.length);
   if (status.workers.length === 0) {
-    workersList.replaceChildren(createEmptyRow("Nessun worker recente"));
+    workersList.replaceChildren(createEmptyRow("Nessun worker attivo in questo momento"));
   } else {
     const frag = document.createDocumentFragment();
     for (const worker of status.workers) frag.appendChild(renderWorkerItem(worker));

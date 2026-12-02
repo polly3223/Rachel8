@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { saveFlusoCredentials, upsertConnector } from "../lib/mcp-store.ts";
 import { setReasoningEffort } from "../lib/reasoning-effort.ts";
 import { WorkStore } from "../lib/work-store.ts";
+import { manageWorker } from "../lib/workers.ts";
 import { verifyTelegramInitData } from "./auth.ts";
 import { parseTodosMarkdown } from "./data.ts";
 import { createMiniAppServer, type MiniAppServerHandle } from "./server.ts";
@@ -123,7 +124,13 @@ describe("createMiniAppServer", () => {
     const store = new WorkStore(":memory:");
     stores.push(store);
     store.add("morning-check", "reminder", { message: "Ping" }, { cron: "0 8 * * *", timezone: "Europe/Rome" });
-    store.enqueue("telegram", String(OWNER_ID), { messages: [] });
+    const chief = store.enqueue("telegram", String(OWNER_ID), { messages: [] });
+    store.claim("telegram");
+    manageWorker(store, chief.id, { action: "start", name: "done-worker", prompt: "Finished task", maxTurns: 2 });
+    const doneRun = store.claim("task")!;
+    store.finish(doneRun.id, "succeeded", { text: "All done" });
+    manageWorker(store, chief.id, { action: "start", name: "live-worker", prompt: "Active task", maxTurns: 2 });
+    store.claim("task");
 
     const server = await createMiniAppServer({
       port: 0,
@@ -178,6 +185,7 @@ describe("createMiniAppServer", () => {
     expect(snapshot.status.effort).toBe("xhigh");
     expect(snapshot.status.provider).toBe("antigravity");
     expect(snapshot.status.tasks.map((task) => task.name)).toEqual(["morning-check"]);
+    expect(snapshot.status.workers.map((worker) => worker.name)).toEqual(["live-worker"]);
     expect(snapshot.status.connectors.find((item) => item.name === "fluso")?.state).toBe("connected");
 
     // Verify live SSE initial push + immediate file-change push
