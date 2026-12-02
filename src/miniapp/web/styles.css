@@ -100,10 +100,19 @@
   box-sizing: border-box;
 }
 
-html, body {
+html {
+  margin: 0;
+  padding: 0;
+  block-size: 100%;
+  background: var(--bg);
+}
+
+body {
   margin: 0;
   padding: 0;
   min-block-size: 100%;
+  min-block-size: var(--tg-viewport-stable-height, 100dvh);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   background: var(--bg);
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
@@ -125,7 +134,7 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: var(--surface);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
   user-select: none;
   -webkit-touch-callout: none;

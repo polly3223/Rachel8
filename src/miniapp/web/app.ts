@@ -5,6 +5,9 @@ interface TelegramWebApp {
   colorScheme?: "light" | "dark";
   ready(): void;
   expand(): void;
+  setBackgroundColor?(color: string): void;
+  setHeaderColor?(color: string): void;
+  setBottomBarColor?(color: string): void;
   onEvent?(event: string, handler: () => void): void;
   HapticFeedback?: {
     selectionChanged(): void;
@@ -21,17 +24,33 @@ type TabId = "todos" | "status";
 
 const tg = window.Telegram?.WebApp;
 
-function syncColorScheme(): void {
-  if (tg?.colorScheme === "light" || tg?.colorScheme === "dark") {
+function syncTelegramChrome(): void {
+  if (!tg) return;
+  if (tg.colorScheme === "light" || tg.colorScheme === "dark") {
     document.documentElement.style.colorScheme = tg.colorScheme;
+  }
+  try {
+    tg.setBackgroundColor?.("secondary_bg_color");
+  } catch {
+    /* Unsupported Telegram client version. */
+  }
+  try {
+    tg.setHeaderColor?.("secondary_bg_color");
+  } catch {
+    /* Unsupported Telegram client version. */
+  }
+  try {
+    tg.setBottomBarColor?.("secondary_bg_color");
+  } catch {
+    /* Unsupported Telegram client version. */
   }
 }
 
 if (tg) {
   tg.ready();
   tg.expand();
-  syncColorScheme();
-  tg.onEvent?.("themeChanged", syncColorScheme);
+  syncTelegramChrome();
+  tg.onEvent?.("themeChanged", syncTelegramChrome);
 } else {
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
   const onMediaChange = () => {
