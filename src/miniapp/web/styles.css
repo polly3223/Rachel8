@@ -110,6 +110,17 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+.sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .topbar {
   position: sticky;
   top: 0;
@@ -121,61 +132,23 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.topbar-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  max-inline-size: 680px;
-  margin: 0 auto;
-  padding: 12px 16px 8px;
-}
-
-.topbar-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-inline-size: 0;
-}
-
-h1 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-}
-
-.header-meta {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.live-pill {
+.live-inline {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  gap: 5px;
   font-weight: 600;
-  background: color-mix(in srgb, var(--muted) 14%, transparent);
   color: var(--muted);
 }
 
-.live-pill.live {
-  background: color-mix(in srgb, var(--ok) 15%, transparent);
+.live-inline.live {
   color: var(--ok);
 }
 
-.live-pill.connecting {
-  background: color-mix(in srgb, var(--warn) 15%, transparent);
+.live-inline.connecting {
   color: var(--warn);
 }
 
-.live-pill.error {
-  background: color-mix(in srgb, var(--err) 15%, transparent);
+.live-inline.error {
   color: var(--err);
 }
 
@@ -214,7 +187,7 @@ h1 {
   font: inherit;
   font-size: 14px;
   font-weight: 600;
-  padding: 10px 14px 11px;
+  padding: 12px 14px 13px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -490,15 +463,11 @@ h1 {
   margin-block-start: 0;
 }
 
+/* Keep <summary> display: block so iOS Safari/WebKit keeps the entire header row clickable */
 .accordion-card > summary {
+  display: block;
+  inline-size: 100%;
   list-style: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--muted);
   cursor: pointer;
   user-select: none;
   -webkit-touch-callout: none;
@@ -509,7 +478,18 @@ h1 {
   display: none;
 }
 
-.accordion-card > summary::before {
+.accordion-card > summary .summary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  padding: 13px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.accordion-card > summary .summary-row::before {
   content: "";
   inline-size: 14px;
   block-size: 14px;
@@ -519,7 +499,7 @@ h1 {
   rotate: -90deg;
 }
 
-.accordion-card[open] > summary::before {
+.accordion-card[open] > summary .summary-row::before {
   rotate: 0deg;
 }
 
@@ -534,7 +514,7 @@ h1 {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .accordion-card > summary::before {
+  .accordion-card > summary .summary-row::before {
     transition: rotate 0.2s ease;
   }
 

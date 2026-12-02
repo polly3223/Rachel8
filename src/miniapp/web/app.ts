@@ -49,9 +49,8 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const livePill = byId<HTMLSpanElement>("live-pill");
 const liveLabel = byId<HTMLSpanElement>("live-label");
-const headerMeta = byId<HTMLSpanElement>("header-meta");
 const banner = byId<HTMLDivElement>("banner");
-const footer = byId<HTMLElement>("footer");
+const footerMeta = byId<HTMLSpanElement>("footer-meta");
 
 const tabTodos = byId<HTMLButtonElement>("tab-todos");
 const tabStatus = byId<HTMLButtonElement>("tab-status");
@@ -145,7 +144,7 @@ for (const entry of tabs) {
 }
 
 function setConnectionState(state: "live" | "connecting" | "error", text: string): void {
-  livePill.className = `live-pill ${state}`;
+  livePill.className = `live-inline ${state}`;
   liveLabel.textContent = text;
 }
 
@@ -496,10 +495,11 @@ function renderSnapshot(snapshot: HubSnapshot): void {
   showBanner(null);
   renderTodos(snapshot);
   renderStatus(snapshot);
+  const parts: string[] = [];
   const syncedClock = formatClock(snapshot.generatedAt);
-  headerMeta.textContent = syncedClock ? `Sync ${syncedClock}` : "";
-  const updatedPart = snapshot.todos.lastUpdated ? `To-Do ${snapshot.todos.lastUpdated} · ` : "";
-  footer.textContent = `Sola lettura · ${updatedPart}live sync attivo`;
+  if (syncedClock) parts.push(`sync ${syncedClock}`);
+  if (snapshot.todos.lastUpdated) parts.push(`To-Do ${snapshot.todos.lastUpdated}`);
+  footerMeta.textContent = parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
 }
 
 let streamAbort: AbortController | null = null;

@@ -9,18 +9,9 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-row">
-      <div class="topbar-title">
-        <h1>Rachel Hub</h1>
-        <span id="live-pill" class="live-pill connecting" role="status" aria-live="polite">
-          <span class="live-dot" aria-hidden="true"></span>
-          <span id="live-label">Connessione...</span>
-        </span>
-      </div>
-      <span id="header-meta" class="header-meta"></span>
-    </div>
+  <h1 class="sr-only">Rachel Hub</h1>
 
+  <header class="topbar">
     <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Sezioni Rachel Hub">
       <button type="button" role="tab" id="tab-todos" aria-selected="true" focusgroupstart tabindex="0">
         <span>To-Do</span>
@@ -42,7 +33,7 @@
           <div id="todos-loading" class="empty-box">Caricamento to-do...</div>
           <div id="todos-sections" class="stack" hidden></div>
           <details id="done-accordion" class="accordion-card" hidden>
-            <summary><span id="done-summary">Completati di recente</span></summary>
+            <summary><span class="summary-row"><span id="done-summary">Completati di recente</span></span></summary>
             <ul id="done-list" class="done-list"></ul>
           </details>
         </div>
@@ -93,7 +84,7 @@
             </section>
 
             <details id="recent-accordion" class="accordion-card" hidden>
-              <summary><span id="recent-summary">Ultimi turni</span></summary>
+              <summary><span class="summary-row"><span id="recent-summary">Ultimi turni</span></span></summary>
               <ul id="recent-list" class="done-list"></ul>
             </details>
           </div>
@@ -102,7 +93,13 @@
     </div>
   </main>
 
-  <footer id="footer" class="footer"></footer>
+  <footer class="footer">
+    <span id="live-pill" class="live-inline connecting" role="status" aria-live="polite">
+      <span class="live-dot" aria-hidden="true"></span>
+      <span id="live-label">Connessione...</span>
+    </span>
+    <span id="footer-meta"></span>
+  </footer>
 
   <script type="module" src="/app.js"></script>
 </body>
