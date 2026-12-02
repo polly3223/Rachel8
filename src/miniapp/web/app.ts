@@ -340,6 +340,7 @@ function createStatusRow(title: string, subtitle: string, badge: { label: string
 let hasRendered = false;
 let lastTodosJson = "";
 let lastStatusJson = "";
+let todoRenderSeq = 0;
 const knownTodoKeys = new Set<string>();
 const knownDoneKeys = new Set<string>();
 const knownActiveRunIds = new Set<number>();
@@ -362,19 +363,58 @@ function pulseHaptic(): void {
   }
 }
 
-function renderTodos(snapshot: HubSnapshot): boolean {
+async function waitForExitAnimations(elements: HTMLElement[]): Promise<void> {
+  const running = elements.flatMap((element) => element.getAnimations());
+  if (running.length === 0) {
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
+    return;
+  }
+  await Promise.race([
+    Promise.allSettled(running.map((animation) => animation.finished)),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+  ]);
+}
+
+async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
   const todosJson = JSON.stringify(snapshot.todos);
   if (todosJson === lastTodosJson) return false;
   lastTodosJson = todosJson;
+  const seq = ++todoRenderSeq;
 
   const { todos } = snapshot;
+  const nextTodoKeys = new Set<string>();
+  for (const section of todos.sections) {
+    for (const item of section.items) {
+      nextTodoKeys.add(`${section.title}\0${item}`);
+    }
+  }
+  const nextDoneKeys = new Set<string>(todos.recentDone);
+
+  if (isLiveUpdate) {
+    const exiting: HTMLElement[] = [];
+    for (const el of todosSections.querySelectorAll<HTMLLIElement>("li.todo-item[data-todo-key]")) {
+      const key = el.dataset["todoKey"] ?? "";
+      if (key && !nextTodoKeys.has(key)) {
+        const movedToDone = todos.recentDone.some(
+          (doneItem) => !knownDoneKeys.has(doneItem) && doneItem.length > 0,
+        );
+        el.classList.add(movedToDone ? "live-exit-done" : "live-exit");
+        exiting.push(el);
+      }
+    }
+    if (exiting.length > 0) {
+      pulseHaptic();
+      await waitForExitAnimations(exiting);
+      if (seq !== todoRenderSeq) return false;
+    }
+  }
+
   todosLoading.hidden = true;
   todosSections.hidden = false;
 
   todosTabCount.textContent = String(todos.openCount);
   todosTabCount.hidden = false;
 
-  const nextTodoKeys = new Set<string>();
   let anyNewTodo = false;
 
   const fragment = document.createDocumentFragment();
@@ -411,11 +451,11 @@ function renderTodos(snapshot: HubSnapshot): boolean {
         ul.className = "item-list";
         for (const item of section.items) {
           const key = `${section.title}\0${item}`;
-          nextTodoKeys.add(key);
 
           const li = document.createElement("li");
           li.className = "todo-item";
-          if (hasRendered && !knownTodoKeys.has(key)) {
+          li.dataset["todoKey"] = key;
+          if (isLiveUpdate && !knownTodoKeys.has(key)) {
             li.classList.add("live-new");
             anyNewTodo = true;
           }
@@ -442,15 +482,13 @@ function renderTodos(snapshot: HubSnapshot): boolean {
   for (const key of nextTodoKeys) knownTodoKeys.add(key);
 
   let anyNewDone = false;
-  const nextDoneKeys = new Set<string>();
   if (todos.recentDone.length > 0) {
     doneAccordion.hidden = false;
     doneSummary.textContent = `Completati di recente (${todos.recentDone.length})`;
     const doneFrag = document.createDocumentFragment();
     for (const item of todos.recentDone) {
-      nextDoneKeys.add(item);
       const li = document.createElement("li");
-      if (hasRendered && !knownDoneKeys.has(item)) {
+      if (isLiveUpdate && !knownDoneKeys.has(item)) {
         li.classList.add("live-new");
         anyNewDone = true;
       }
@@ -501,7 +539,7 @@ function renderTaskItem(task: TaskSummary): HTMLLIElement {
   });
 }
 
-function renderStatus(snapshot: HubSnapshot): boolean {
+function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): boolean {
   const statusJson = JSON.stringify(snapshot.status);
   if (statusJson === lastStatusJson) return false;
   lastStatusJson = statusJson;
@@ -552,7 +590,7 @@ function renderStatus(snapshot: HubSnapshot): boolean {
     for (const run of status.activeRuns) {
       nextRunIds.add(run.id);
       const li = renderRunItem(run);
-      if (hasRendered && !knownActiveRunIds.has(run.id)) {
+      if (isLiveUpdate && !knownActiveRunIds.has(run.id)) {
         li.classList.add("live-new");
         anyNewActive = true;
       }
@@ -572,7 +610,7 @@ function renderStatus(snapshot: HubSnapshot): boolean {
     for (const worker of status.workers) {
       nextWorkerIds.add(worker.id);
       const li = renderWorkerItem(worker);
-      if (hasRendered && !knownWorkerIds.has(worker.id)) {
+      if (isLiveUpdate && !knownWorkerIds.has(worker.id)) {
         li.classList.add("live-new");
         anyNewActive = true;
       }
@@ -631,12 +669,14 @@ function renderStatus(snapshot: HubSnapshot): boolean {
 
 function renderSnapshot(snapshot: HubSnapshot): void {
   showBanner(null);
-  const todosChanged = renderTodos(snapshot);
-  const statusChanged = renderStatus(snapshot);
-  if (hasRendered && (todosChanged || statusChanged)) {
-    pulseHaptic();
-  }
+  const isLiveUpdate = hasRendered;
   hasRendered = true;
+  const statusChanged = renderStatus(snapshot, isLiveUpdate);
+  void renderTodos(snapshot, isLiveUpdate).then((todosChanged) => {
+    if (isLiveUpdate && (todosChanged || statusChanged)) {
+      pulseHaptic();
+    }
+  });
   const parts: string[] = [];
   const syncedClock = formatClock(snapshot.generatedAt);
   if (syncedClock) parts.push(`sync ${syncedClock}`);
