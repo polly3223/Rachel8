@@ -260,6 +260,10 @@ body {
   min-inline-size: 0;
 }
 
+[role="tabpanel"][hidden] {
+  pointer-events: none;
+}
+
 [role="tabpanel"]:focus-visible {
   outline: none;
 }
@@ -459,46 +463,49 @@ body {
   color: var(--err);
 }
 
-/* Native details disclosure following modern-web-guidance accordion pattern */
-.accordion-card {
+/* Full-width native button disclosure (avoids iOS WebKit <details>/<summary> hit-box bug) */
+.disclosure-card {
   margin-block-start: 14px;
-  background: var(--surface);
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  overflow: hidden;
 }
 
-.stack .accordion-card {
+.stack .disclosure-card {
   margin-block-start: 0;
 }
 
-/* Keep <summary> display: block so iOS Safari/WebKit keeps the entire header row clickable */
-.accordion-card > summary {
-  display: block;
+.disclosure-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   inline-size: 100%;
-  list-style: none;
+  min-block-size: 48px;
+  margin: 0;
+  padding: 13px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: start;
   cursor: pointer;
+  touch-action: manipulation;
   user-select: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-.accordion-card > summary::-webkit-details-marker {
-  display: none;
+.disclosure-btn:active {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 
-.accordion-card > summary .summary-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  inline-size: 100%;
-  padding: 13px 14px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--muted);
+.disclosure-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius);
 }
 
-.accordion-card > summary .summary-row::before {
+.disclosure-btn::before {
   content: "";
   inline-size: 14px;
   block-size: 14px;
@@ -508,31 +515,18 @@ body {
   rotate: -90deg;
 }
 
-.accordion-card[open] > summary .summary-row::before {
+.disclosure-btn[aria-expanded="true"]::before {
   rotate: 0deg;
 }
 
-.accordion-card::details-content {
-  interpolate-size: allow-keywords;
-  overflow: clip;
-  contain: layout;
-}
-
-.accordion-card:not([open])::details-content {
-  block-size: 0;
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  .accordion-card > summary .summary-row::before {
+  .disclosure-btn::before {
     transition: rotate 0.2s ease;
   }
+}
 
-  .accordion-card::details-content {
-    transition: block-size, content-visibility, display;
-    transition-duration: 0.25s;
-    transition-timing-function: ease-in-out;
-    transition-behavior: allow-discrete;
-  }
+.disclosure-body[hidden] {
+  pointer-events: none;
 }
 
 .done-list {

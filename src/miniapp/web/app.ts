@@ -80,7 +80,9 @@ const statusTabCount = byId<HTMLSpanElement>("status-tab-count");
 
 const todosLoading = byId<HTMLDivElement>("todos-loading");
 const todosSections = byId<HTMLDivElement>("todos-sections");
-const doneAccordion = byId<HTMLDetailsElement>("done-accordion");
+const doneAccordion = byId<HTMLElement>("done-accordion");
+const doneToggle = byId<HTMLButtonElement>("done-toggle");
+const doneBody = byId<HTMLDivElement>("done-body");
 const doneSummary = byId<HTMLSpanElement>("done-summary");
 const doneList = byId<HTMLUListElement>("done-list");
 
@@ -96,9 +98,31 @@ const tasksCount = byId<HTMLSpanElement>("tasks-count");
 const tasksList = byId<HTMLUListElement>("tasks-list");
 const connectorsCount = byId<HTMLSpanElement>("connectors-count");
 const connectorsList = byId<HTMLUListElement>("connectors-list");
-const recentAccordion = byId<HTMLDetailsElement>("recent-accordion");
+const recentAccordion = byId<HTMLElement>("recent-accordion");
+const recentToggle = byId<HTMLButtonElement>("recent-toggle");
+const recentBody = byId<HTMLDivElement>("recent-body");
 const recentSummary = byId<HTMLSpanElement>("recent-summary");
 const recentList = byId<HTMLUListElement>("recent-list");
+
+function bindDisclosure(button: HTMLButtonElement, body: HTMLDivElement): void {
+  const setOpen = (open: boolean) => {
+    button.setAttribute("aria-expanded", String(open));
+    if (open) {
+      body.hidden = false;
+    } else {
+      body.setAttribute("hidden", "until-found");
+    }
+  };
+  button.addEventListener("click", () => {
+    const isOpen = button.getAttribute("aria-expanded") === "true";
+    setOpen(!isOpen);
+    tg?.HapticFeedback?.selectionChanged();
+  });
+  body.addEventListener("beforematch", () => setOpen(true));
+}
+
+bindDisclosure(doneToggle, doneBody);
+bindDisclosure(recentToggle, recentBody);
 
 const tabs: Array<{ id: TabId; button: HTMLButtonElement; panel: HTMLDivElement }> = [
   { id: "todos", button: tabTodos, panel: panelTodos },

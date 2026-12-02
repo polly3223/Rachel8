@@ -32,10 +32,14 @@
         <div class="panel-body">
           <div id="todos-loading" class="empty-box">Caricamento to-do...</div>
           <div id="todos-sections" class="stack" hidden></div>
-          <details id="done-accordion" class="accordion-card" hidden>
-            <summary><span class="summary-row"><span id="done-summary">Completati di recente</span></span></summary>
-            <ul id="done-list" class="done-list"></ul>
-          </details>
+          <section id="done-accordion" class="card disclosure-card" hidden>
+            <button type="button" id="done-toggle" class="disclosure-btn" aria-expanded="false">
+              <span id="done-summary">Completati di recente</span>
+            </button>
+            <div id="done-body" class="disclosure-body" hidden="until-found">
+              <ul id="done-list" class="done-list"></ul>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -83,10 +87,14 @@
               <ul id="connectors-list" class="item-list"></ul>
             </section>
 
-            <details id="recent-accordion" class="accordion-card" hidden>
-              <summary><span class="summary-row"><span id="recent-summary">Ultimi turni</span></span></summary>
-              <ul id="recent-list" class="done-list"></ul>
-            </details>
+            <section id="recent-accordion" class="card disclosure-card" hidden>
+              <button type="button" id="recent-toggle" class="disclosure-btn" aria-expanded="false">
+                <span id="recent-summary">Ultimi turni</span>
+              </button>
+              <div id="recent-body" class="disclosure-body" hidden="until-found">
+                <ul id="recent-list" class="done-list"></ul>
+              </div>
+            </section>
           </div>
         </div>
       </div>
