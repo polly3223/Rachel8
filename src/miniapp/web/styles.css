@@ -529,6 +529,53 @@ body {
   pointer-events: none;
 }
 
+/* Live SSE arrival animation: @starting-style entry + 2.8s Telegram-accent highlight */
+@keyframes live-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 26%, transparent);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  35% {
+    background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+
+.live-new {
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity 0.35s ease-out, translate 0.35s ease-out;
+  animation: live-flash 2.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@starting-style {
+  .live-new {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+}
+
+.live-flash {
+  animation: live-flash 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-new {
+    translate: none;
+    transition-duration: 0.1s;
+  }
+
+  @starting-style {
+    .live-new {
+      translate: none;
+    }
+  }
+}
+
 .done-list {
   list-style: none;
   margin: 0;

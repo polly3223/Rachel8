@@ -11,6 +11,7 @@ interface TelegramWebApp {
   onEvent?(event: string, handler: () => void): void;
   HapticFeedback?: {
     selectionChanged(): void;
+    notificationOccurred?(type: "error" | "success" | "warning"): void;
   };
 }
 
@@ -336,13 +337,45 @@ function createStatusRow(title: string, subtitle: string, badge: { label: string
   return li;
 }
 
-function renderTodos(snapshot: HubSnapshot): void {
+let hasRendered = false;
+let lastTodosJson = "";
+let lastStatusJson = "";
+const knownTodoKeys = new Set<string>();
+const knownDoneKeys = new Set<string>();
+const knownActiveRunIds = new Set<number>();
+const knownWorkerIds = new Set<number>();
+
+function triggerFlash(element: HTMLElement): void {
+  element.classList.remove("live-flash");
+  void element.offsetWidth;
+  element.classList.add("live-flash");
+  element.addEventListener("animationend", () => element.classList.remove("live-flash"), {
+    once: true,
+  });
+}
+
+function pulseHaptic(): void {
+  if (tg?.HapticFeedback?.notificationOccurred) {
+    tg.HapticFeedback.notificationOccurred("success");
+  } else {
+    tg?.HapticFeedback?.selectionChanged();
+  }
+}
+
+function renderTodos(snapshot: HubSnapshot): boolean {
+  const todosJson = JSON.stringify(snapshot.todos);
+  if (todosJson === lastTodosJson) return false;
+  lastTodosJson = todosJson;
+
   const { todos } = snapshot;
   todosLoading.hidden = true;
   todosSections.hidden = false;
 
   todosTabCount.textContent = String(todos.openCount);
   todosTabCount.hidden = false;
+
+  const nextTodoKeys = new Set<string>();
+  let anyNewTodo = false;
 
   const fragment = document.createDocumentFragment();
   if (todos.sections.length === 0) {
@@ -377,8 +410,15 @@ function renderTodos(snapshot: HubSnapshot): void {
         const ul = document.createElement("ul");
         ul.className = "item-list";
         for (const item of section.items) {
+          const key = `${section.title}\0${item}`;
+          nextTodoKeys.add(key);
+
           const li = document.createElement("li");
           li.className = "todo-item";
+          if (hasRendered && !knownTodoKeys.has(key)) {
+            li.classList.add("live-new");
+            anyNewTodo = true;
+          }
 
           const dot = document.createElement("span");
           dot.className = "dot";
@@ -398,12 +438,22 @@ function renderTodos(snapshot: HubSnapshot): void {
   }
   todosSections.replaceChildren(fragment);
 
+  knownTodoKeys.clear();
+  for (const key of nextTodoKeys) knownTodoKeys.add(key);
+
+  let anyNewDone = false;
+  const nextDoneKeys = new Set<string>();
   if (todos.recentDone.length > 0) {
     doneAccordion.hidden = false;
     doneSummary.textContent = `Completati di recente (${todos.recentDone.length})`;
     const doneFrag = document.createDocumentFragment();
     for (const item of todos.recentDone) {
+      nextDoneKeys.add(item);
       const li = document.createElement("li");
+      if (hasRendered && !knownDoneKeys.has(item)) {
+        li.classList.add("live-new");
+        anyNewDone = true;
+      }
       li.appendChild(renderRichInline(item));
       doneFrag.appendChild(li);
     }
@@ -412,6 +462,18 @@ function renderTodos(snapshot: HubSnapshot): void {
     doneAccordion.hidden = true;
     doneList.replaceChildren();
   }
+
+  knownDoneKeys.clear();
+  for (const key of nextDoneKeys) knownDoneKeys.add(key);
+
+  if (anyNewDone) {
+    triggerFlash(doneToggle);
+  }
+  if (anyNewTodo && activeTab !== "todos") {
+    triggerFlash(todosTabCount);
+  }
+
+  return anyNewTodo || anyNewDone;
 }
 
 function renderRunItem(run: RunSummary): HTMLLIElement {
@@ -439,7 +501,11 @@ function renderTaskItem(task: TaskSummary): HTMLLIElement {
   });
 }
 
-function renderStatus(snapshot: HubSnapshot): void {
+function renderStatus(snapshot: HubSnapshot): boolean {
+  const statusJson = JSON.stringify(snapshot.status);
+  if (statusJson === lastStatusJson) return false;
+  lastStatusJson = statusJson;
+
   const { status } = snapshot;
   statusLoading.hidden = true;
   statusContent.hidden = false;
@@ -476,23 +542,46 @@ function renderStatus(snapshot: HubSnapshot): void {
   }
   engineGrid.replaceChildren(gridFrag);
 
+  let anyNewActive = false;
+  const nextRunIds = new Set<number>();
   activeCount.textContent = String(status.activeRuns.length);
   if (status.activeRuns.length === 0) {
     activeList.replaceChildren(createEmptyRow("Nessun lavoro attivo in questo momento"));
   } else {
     const frag = document.createDocumentFragment();
-    for (const run of status.activeRuns) frag.appendChild(renderRunItem(run));
+    for (const run of status.activeRuns) {
+      nextRunIds.add(run.id);
+      const li = renderRunItem(run);
+      if (hasRendered && !knownActiveRunIds.has(run.id)) {
+        li.classList.add("live-new");
+        anyNewActive = true;
+      }
+      frag.appendChild(li);
+    }
     activeList.replaceChildren(frag);
   }
+  knownActiveRunIds.clear();
+  for (const id of nextRunIds) knownActiveRunIds.add(id);
 
+  const nextWorkerIds = new Set<number>();
   workersCount.textContent = String(status.workers.length);
   if (status.workers.length === 0) {
     workersList.replaceChildren(createEmptyRow("Nessun worker attivo in questo momento"));
   } else {
     const frag = document.createDocumentFragment();
-    for (const worker of status.workers) frag.appendChild(renderWorkerItem(worker));
+    for (const worker of status.workers) {
+      nextWorkerIds.add(worker.id);
+      const li = renderWorkerItem(worker);
+      if (hasRendered && !knownWorkerIds.has(worker.id)) {
+        li.classList.add("live-new");
+        anyNewActive = true;
+      }
+      frag.appendChild(li);
+    }
     workersList.replaceChildren(frag);
   }
+  knownWorkerIds.clear();
+  for (const id of nextWorkerIds) knownWorkerIds.add(id);
 
   tasksCount.textContent = String(status.tasks.length);
   if (status.tasks.length === 0) {
@@ -532,12 +621,22 @@ function renderStatus(snapshot: HubSnapshot): void {
     recentAccordion.hidden = true;
     recentList.replaceChildren();
   }
+
+  if (anyNewActive && activeTab !== "status") {
+    triggerFlash(statusTabCount);
+  }
+
+  return anyNewActive;
 }
 
 function renderSnapshot(snapshot: HubSnapshot): void {
   showBanner(null);
-  renderTodos(snapshot);
-  renderStatus(snapshot);
+  const todosChanged = renderTodos(snapshot);
+  const statusChanged = renderStatus(snapshot);
+  if (hasRendered && (todosChanged || statusChanged)) {
+    pulseHaptic();
+  }
+  hasRendered = true;
   const parts: string[] = [];
   const syncedClock = formatClock(snapshot.generatedAt);
   if (syncedClock) parts.push(`sync ${syncedClock}`);
