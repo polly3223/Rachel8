@@ -1,0 +1,240 @@
+import { readFile } from "node:fs/promises";
+import type { AIProvider } from "../ai/provider.ts";
+import { OAUTH_PENDING_TTL_MS } from "../lib/mcp-oauth.ts";
+import {
+  BUILTIN_CONNECTORS,
+  isHttpConnectorReady,
+  loadConnectors,
+  loadFlusoCredentials,
+  loadOAuthState,
+} from "../lib/mcp-store.ts";
+import { getReasoningEffort } from "../lib/reasoning-effort.ts";
+import type { WorkStore } from "../lib/work-store.ts";
+import { workerBoard } from "../lib/workers.ts";
+import type {
+  ConnectorSummary,
+  HubSnapshot,
+  RunSummary,
+  TaskSummary,
+  TodoData,
+  TodoSection,
+  WorkerSummary,
+} from "./types.ts";
+
+const ACTIVE_STATES = new Set(["queued", "running", "pending_message", "steering"]);
+
+export function parseTodosMarkdown(md: string): TodoData {
+  let lastUpdated = "";
+  const sections: TodoSection[] = [];
+  const recentDone: string[] = [];
+  let current: TodoSection | null = null;
+  let inDone = false;
+
+  for (const line of md.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("Last updated:")) {
+      lastUpdated = trimmed.slice("Last updated:".length).trim();
+      continue;
+    }
+    if (trimmed.startsWith("## ")) {
+      const heading = trimmed.slice(3).trim();
+      if (heading.toLowerCase().startsWith("done")) {
+        inDone = true;
+        current = null;
+      } else {
+        inDone = false;
+        current = { title: heading, items: [] };
+        sections.push(current);
+      }
+      continue;
+    }
+    if (!inDone && current && trimmed.startsWith("- [ ] ")) {
+      current.items.push(trimmed.slice(6).trim());
+    } else if (inDone && (trimmed.startsWith("- [x] ") || trimmed.startsWith("- [→] "))) {
+      if (recentDone.length < 15) recentDone.push(trimmed.slice(6).trim());
+    }
+  }
+
+  const openCount = sections.reduce((sum, section) => sum + section.items.length, 0);
+  return { lastUpdated, openCount, sections, recentDone };
+}
+
+async function readTodos(todosPath: string): Promise<TodoData> {
+  try {
+    return parseTodosMarkdown(await readFile(todosPath, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { lastUpdated: "", openCount: 0, sections: [], recentDone: [] };
+    }
+    throw error;
+  }
+}
+
+async function readConnectorSummaries(sharedDir: string): Promise<ConnectorSummary[]> {
+  const configured = await loadConnectors(sharedDir);
+  const names = [
+    ...new Set([...Object.keys(configured), ...Object.keys(BUILTIN_CONNECTORS)]),
+  ].sort();
+
+  const items: ConnectorSummary[] = [];
+  for (const name of names) {
+    const spec = configured[name];
+    if (!spec) {
+      items.push({ name, type: "preset", state: "setup", detail: "Preset disponibile" });
+      continue;
+    }
+    if (!spec.enabled) {
+      items.push({ name, type: spec.type, state: "disabled", detail: "Disabilitato" });
+      continue;
+    }
+    if (spec.type === "fluso") {
+      const creds = await loadFlusoCredentials(sharedDir);
+      items.push(
+        creds?.token
+          ? { name, type: "fluso", state: "connected", detail: "Token attivo" }
+          : { name, type: "fluso", state: "setup", detail: "Token richiesto" },
+      );
+      continue;
+    }
+    const state = await loadOAuthState(sharedDir, name);
+    if (isHttpConnectorReady(spec, state)) {
+      const detail = spec.noAuth
+        ? "Senza auth"
+        : spec.headers && Object.keys(spec.headers).length > 0
+          ? "Header statici"
+          : state.tokens?.refresh_token
+            ? "OAuth attivo"
+            : "OAuth connesso";
+      items.push({ name, type: "http", state: "connected", detail });
+    } else if (state.pending && Date.now() - state.pending.createdAt <= OAUTH_PENDING_TTL_MS) {
+      items.push({ name, type: "http", state: "pending", detail: "Autorizzazione in attesa" });
+    } else {
+      items.push({ name, type: "http", state: "setup", detail: "Auth richiesta" });
+    }
+  }
+  return items;
+}
+
+interface RawRunRow {
+  id: number;
+  kind: "task" | "telegram";
+  key: string;
+  state: string;
+  activity: string;
+  created_at: number;
+  started_at: number | null;
+  worker_id: number | null;
+}
+
+interface RawWorkerRow {
+  id: number;
+  name: string;
+  state: string;
+  activity: string;
+  turns: number;
+  max_turns: number;
+  stopped: number;
+  review_state: string | null;
+}
+
+interface RawTaskRow {
+  id: number;
+  name: string;
+  type: string;
+  cron: string | null;
+  timezone: string;
+  next_run: number;
+}
+
+function mapRun(row: RawRunRow): RunSummary {
+  return {
+    id: row.id,
+    kind: row.kind,
+    key: row.key,
+    state: row.state,
+    activity: row.activity,
+    createdAt: row.created_at,
+    startedAt: row.started_at,
+    workerId: row.worker_id,
+  };
+}
+
+export interface SnapshotOptions {
+  todosPath: string;
+  sharedDir: string;
+  store: WorkStore;
+  ownerId: number;
+  provider: AIProvider;
+  model: string;
+  defaultEffort?: string;
+}
+
+export async function getHubSnapshot(
+  options: SnapshotOptions,
+): Promise<{ snapshot: HubSnapshot; fingerprint: string }> {
+  const [todos, effort, connectors] = await Promise.all([
+    readTodos(options.todosPath),
+    getReasoningEffort(
+      options.sharedDir,
+      options.defaultEffort ?? (options.provider === "antigravity" ? "xhigh" : "medium"),
+      options.provider,
+    ),
+    readConnectorSummaries(options.sharedDir),
+  ]);
+
+  const activeRows = options.store.db
+    .query(
+      "SELECT id, kind, key, state, activity, created_at, started_at, worker_id FROM runs WHERE state IN ('running','queued','steering','pending_message') ORDER BY id DESC LIMIT 12",
+    )
+    .all() as RawRunRow[];
+
+  const recentRows = options.store.db
+    .query(
+      "SELECT id, kind, key, state, activity, created_at, started_at, worker_id FROM runs WHERE state NOT IN ('running','queued','steering','pending_message') ORDER BY id DESC LIMIT 8",
+    )
+    .all() as RawRunRow[];
+
+  const allWorkers = workerBoard(options.store, String(options.ownerId)) as RawWorkerRow[];
+  const activeWorkers = allWorkers.filter((worker) => ACTIVE_STATES.has(worker.state));
+  const recentWorkers = allWorkers.filter((worker) => !ACTIVE_STATES.has(worker.state)).slice(0, 5);
+  const workers: WorkerSummary[] = [...activeWorkers, ...recentWorkers].map((worker) => ({
+    id: worker.id,
+    name: worker.name,
+    state: worker.state,
+    activity: worker.activity,
+    turns: worker.turns,
+    maxTurns: worker.max_turns,
+    stopped: Boolean(worker.stopped),
+    reviewState: worker.review_state,
+  }));
+
+  const taskRows = options.store.db
+    .query("SELECT id, name, type, cron, timezone, next_run FROM tasks WHERE enabled=1 ORDER BY next_run")
+    .all() as RawTaskRow[];
+
+  const tasks: TaskSummary[] = taskRows.map((task) => ({
+    id: task.id,
+    name: task.name,
+    type: task.type,
+    cron: task.cron,
+    timezone: task.timezone,
+    nextRun: task.next_run,
+  }));
+
+  const status = {
+    provider: options.provider,
+    model: options.model,
+    effort,
+    activeRuns: activeRows.map(mapRun),
+    recentRuns: recentRows.map(mapRun),
+    workers,
+    tasks,
+    connectors,
+  };
+
+  const fingerprint = String(Bun.hash(JSON.stringify({ todos, status })));
+  return {
+    snapshot: { todos, status, generatedAt: Date.now() },
+    fingerprint,
+  };
+}

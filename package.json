@@ -10,7 +10,7 @@
     "test": "bun test",
     "schedule": "bun run scripts/schedule.ts",
     "workers": "bun run scripts/workers.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/miniapp/web/tsconfig.json",
     "build": "bun build src/index.ts --target bun --outdir dist",
     "check": "bun run typecheck && bun test && bun run build"
   },

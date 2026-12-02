@@ -7,6 +7,7 @@ import { setLoginNotifier, shutdownLoginSession } from "./lib/login-session.ts";
 import { shutdownMcpHub } from "./lib/mcp-hub.ts";
 import { botCommandsForProvider } from "./telegram/commands.ts";
 import { startRuntime, shutdownRuntime } from "./lib/runtime.ts";
+import { startMiniApp, shutdownMiniApp } from "./miniapp/index.ts";
 import { sendChunks } from "./telegram/delivery.ts";
 
 if (existsSync("/.dockerenv") || Bun.env["RACHEL_CLOUD"] === "true")
@@ -19,11 +20,15 @@ await bot.api
 const notify = (text: string) => sendChunks(env.OWNER_TELEGRAM_USER_ID, text, false);
 setLoginNotifier(notify);
 startRuntime();
+await startMiniApp(bot.api).catch((error) =>
+  logger.error("Mini App failed to start", { error: String(error) }),
+);
 let closing = false;
 async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
   shutdownLoginSession();
+  shutdownMiniApp();
   await Promise.allSettled([
     shutdownRuntime(),
     shutdownMcpHub(),

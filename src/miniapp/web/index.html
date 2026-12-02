@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Rachel Hub</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="topbar-title">
+        <h1>Rachel Hub</h1>
+        <span id="live-pill" class="live-pill connecting" role="status" aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="live-label">Connessione...</span>
+        </span>
+      </div>
+      <span id="header-meta" class="header-meta"></span>
+    </div>
+
+    <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Sezioni Rachel Hub">
+      <button type="button" role="tab" id="tab-todos" aria-selected="true" focusgroupstart tabindex="0">
+        <span>To-Do</span>
+        <span id="todos-tab-count" class="tab-count" hidden>0</span>
+      </button>
+      <button type="button" role="tab" id="tab-status" aria-selected="false" tabindex="-1">
+        <span>Stato</span>
+        <span id="status-tab-count" class="tab-count accent" hidden>0</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="banner" class="banner" hidden></div>
+
+    <div class="panels">
+      <div id="panel-todos" role="tabpanel" aria-labelledby="tab-todos" tabindex="0">
+        <div class="panel-body">
+          <div id="todos-loading" class="empty-box">Caricamento to-do...</div>
+          <div id="todos-sections" class="stack" hidden></div>
+          <details id="done-accordion" class="accordion-card" hidden>
+            <summary><span id="done-summary">Completati di recente</span></summary>
+            <ul id="done-list" class="done-list"></ul>
+          </details>
+        </div>
+      </div>
+
+      <div id="panel-status" role="tabpanel" aria-labelledby="tab-status" hidden="until-found">
+        <div class="panel-body">
+          <div id="status-loading" class="empty-box">Caricamento stato...</div>
+          <div id="status-content" class="stack" hidden>
+            <section class="card" aria-labelledby="engine-heading">
+              <div class="card-head">
+                <h2 id="engine-heading">Motore e Effort</h2>
+                <span id="effort-pill" class="pill accent"></span>
+              </div>
+              <div id="engine-grid" class="meta-grid"></div>
+            </section>
+
+            <section class="card" aria-labelledby="active-heading">
+              <div class="card-head">
+                <h2 id="active-heading">In corso</h2>
+                <span id="active-count" class="card-count">0</span>
+              </div>
+              <ul id="active-list" class="item-list"></ul>
+            </section>
+
+            <section class="card" aria-labelledby="workers-heading">
+              <div class="card-head">
+                <h2 id="workers-heading">Worker</h2>
+                <span id="workers-count" class="card-count">0</span>
+              </div>
+              <ul id="workers-list" class="item-list"></ul>
+            </section>
+
+            <section class="card" aria-labelledby="tasks-heading">
+              <div class="card-head">
+                <h2 id="tasks-heading">Schedule attivi</h2>
+                <span id="tasks-count" class="card-count">0</span>
+              </div>
+              <ul id="tasks-list" class="item-list"></ul>
+            </section>
+
+            <section class="card" aria-labelledby="connectors-heading">
+              <div class="card-head">
+                <h2 id="connectors-heading">Connettori MCP</h2>
+                <span id="connectors-count" class="card-count">0</span>
+              </div>
+              <ul id="connectors-list" class="item-list"></ul>
+            </section>
+
+            <details id="recent-accordion" class="accordion-card" hidden>
+              <summary><span id="recent-summary">Ultimi turni</span></summary>
+              <ul id="recent-list" class="done-list"></ul>
+            </details>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer id="footer" class="footer"></footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

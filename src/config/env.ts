@@ -25,6 +25,10 @@ export const envSchema = z.object({
   ELEVENLABS_MODEL_ID: z.string().optional(),
   ELEVENLABS_VOICE_SPEED: z.string().optional(),
   ELEVENLABS_AMBIENT_PATH: z.string().optional(),
+  MINIAPP_URL: z.url().optional(),
+  MINIAPP_PORT: z.coerce.number().int().min(1024).max(65535).default(4328),
+  MINIAPP_BUTTON_TEXT: z.string().min(1).max(24).default("Hub"),
+  MINIAPP_TODOS_PATH: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

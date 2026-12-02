@@ -1,0 +1,333 @@
+import { existsSync, watch, type FSWatcher } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import type { AIProvider } from "../ai/provider.ts";
+import { logger } from "../lib/logger.ts";
+import type { WorkStore } from "../lib/work-store.ts";
+import { verifyTelegramInitData } from "./auth.ts";
+import { getHubSnapshot } from "./data.ts";
+import type { HubSnapshot } from "./types.ts";
+
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+} as const;
+
+const HTML_CSP = [
+  "default-src 'self'",
+  "script-src 'self' https://telegram.org",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+
+const SSE_HEADERS = {
+  ...SECURITY_HEADERS,
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache, no-transform",
+  Connection: "keep-alive",
+  "X-Accel-Buffering": "no",
+} as const;
+
+const encoder = new TextEncoder();
+const PING_CHUNK = encoder.encode(": ping\n\n");
+
+export interface MiniAppServerOptions {
+  port: number;
+  hostname?: string;
+  botToken: string;
+  ownerId: number;
+  todosPath: string;
+  sharedDir: string;
+  store: WorkStore;
+  provider: AIProvider;
+  model: string;
+  defaultEffort?: string;
+  pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
+}
+
+export interface MiniAppServerHandle {
+  port: number;
+  close(): void;
+}
+
+interface StaticBundle {
+  html: string;
+  css: string;
+  js: string;
+}
+
+function resolveWebDir(): string {
+  const local = join(import.meta.dir, "web");
+  if (existsSync(local)) return local;
+  return join(process.cwd(), "src", "miniapp", "web");
+}
+
+async function buildStaticAssets(): Promise<StaticBundle> {
+  const webDir = resolveWebDir();
+  const [html, css, compiled] = await Promise.all([
+    readFile(join(webDir, "index.html"), "utf8"),
+    readFile(join(webDir, "styles.css"), "utf8"),
+    Bun.build({
+      entrypoints: [join(webDir, "app.ts")],
+      target: "browser",
+      minify: true,
+    }),
+  ]);
+
+  if (!compiled.success || !compiled.outputs[0]) {
+    const details = compiled.logs.map((entry) => entry.message).join("; ");
+    throw new Error(`Mini App client build failed: ${details || "no bundle output"}`);
+  }
+
+  return { html, css, js: await compiled.outputs[0].text() };
+}
+
+function formatSseEvent(eventName: string, payload: HubSnapshot): Uint8Array {
+  return encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+}
+
+export async function createMiniAppServer(
+  options: MiniAppServerOptions,
+): Promise<MiniAppServerHandle> {
+  const assets = await buildStaticAssets();
+  const hostname = options.hostname ?? "127.0.0.1";
+  const pollIntervalMs = options.pollIntervalMs ?? 2_000;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
+
+  const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  let closed = false;
+  let lastFingerprint = "";
+  let refreshRunning = false;
+  let refreshPending = false;
+  let watcher: FSWatcher | null = null;
+  let watchDebounce: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  const readSnapshot = () =>
+    getHubSnapshot({
+      todosPath: options.todosPath,
+      sharedDir: options.sharedDir,
+      store: options.store,
+      ownerId: options.ownerId,
+      provider: options.provider,
+      model: options.model,
+      defaultEffort: options.defaultEffort,
+    });
+
+  function removeClient(controller: ReadableStreamDefaultController<Uint8Array>): void {
+    clients.delete(controller);
+    if (clients.size === 0) stopLiveLoop();
+  }
+
+  function broadcastChunk(chunk: Uint8Array): void {
+    for (const controller of [...clients]) {
+      try {
+        controller.enqueue(chunk);
+      } catch {
+        removeClient(controller);
+      }
+    }
+  }
+
+  async function refreshAndBroadcast(): Promise<void> {
+    if (closed || clients.size === 0) return;
+    if (refreshRunning) {
+      refreshPending = true;
+      return;
+    }
+    refreshRunning = true;
+    try {
+      const { snapshot, fingerprint } = await readSnapshot();
+      if (fingerprint !== lastFingerprint) {
+        lastFingerprint = fingerprint;
+        broadcastChunk(formatSseEvent("hub", snapshot));
+      }
+    } catch (error) {
+      logger.warn("Mini App live refresh failed", { error: String(error) });
+    } finally {
+      refreshRunning = false;
+      if (refreshPending && !closed && clients.size > 0) {
+        refreshPending = false;
+        void refreshAndBroadcast();
+      }
+    }
+  }
+
+  function startLiveLoop(): void {
+    if (closed || pollTimer) return;
+
+    const todosDir = dirname(options.todosPath);
+    const todosName = basename(options.todosPath);
+    if (existsSync(todosDir)) {
+      try {
+        watcher = watch(todosDir, (_eventType, filename) => {
+          if (filename && String(filename) !== todosName) return;
+          if (watchDebounce) clearTimeout(watchDebounce);
+          watchDebounce = setTimeout(() => {
+            watchDebounce = null;
+            void refreshAndBroadcast();
+          }, 80);
+        });
+        watcher.on("error", () => {
+          watcher?.close();
+          watcher = null;
+        });
+      } catch {
+        watcher = null;
+      }
+    }
+
+    pollTimer = setInterval(() => {
+      void refreshAndBroadcast();
+    }, pollIntervalMs);
+
+    heartbeatTimer = setInterval(() => {
+      if (clients.size > 0) broadcastChunk(PING_CHUNK);
+    }, heartbeatIntervalMs);
+  }
+
+  function stopLiveLoop(): void {
+    if (watchDebounce) {
+      clearTimeout(watchDebounce);
+      watchDebounce = null;
+    }
+    watcher?.close();
+    watcher = null;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  }
+
+  function authorize(req: Request): Response | null {
+    const initData = req.headers.get("x-telegram-init-data") ?? "";
+    const check = verifyTelegramInitData(initData, options.botToken, options.ownerId);
+    if (check.ok) return null;
+    return Response.json(
+      { error: "Open Rachel Hub directly from Telegram." },
+      { status: 401, headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+    );
+  }
+
+  const server = Bun.serve({
+    hostname,
+    port: options.port,
+    idleTimeout: 0,
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+
+      if (pathname === "/health" && req.method === "GET") {
+        return Response.json({ ok: true }, { headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } });
+      }
+
+      if (pathname === "/" && req.method === "GET") {
+        return new Response(assets.html, {
+          headers: {
+            ...SECURITY_HEADERS,
+            "Content-Security-Policy": HTML_CSP,
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      if (pathname === "/styles.css" && req.method === "GET") {
+        return new Response(assets.css, {
+          headers: {
+            ...SECURITY_HEADERS,
+            "Content-Type": "text/css; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      if (pathname === "/app.js" && req.method === "GET") {
+        return new Response(assets.js, {
+          headers: {
+            ...SECURITY_HEADERS,
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      if (pathname === "/api/hub" && req.method === "GET") {
+        const denied = authorize(req);
+        if (denied) return denied;
+        const { snapshot } = await readSnapshot();
+        return Response.json(snapshot, {
+          headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
+        });
+      }
+
+      if (pathname === "/api/events" && req.method === "GET") {
+        const denied = authorize(req);
+        if (denied) return denied;
+
+        let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            activeController = controller;
+            clients.add(controller);
+            startLiveLoop();
+
+            const cleanup = () => {
+              removeClient(controller);
+              try {
+                controller.close();
+              } catch {
+                /* Already closed. */
+              }
+            };
+            req.signal.addEventListener("abort", cleanup, { once: true });
+
+            void readSnapshot()
+              .then(({ snapshot, fingerprint }) => {
+                if (closed || !clients.has(controller)) return;
+                lastFingerprint = fingerprint;
+                controller.enqueue(formatSseEvent("hub", snapshot));
+              })
+              .catch((error) => {
+                logger.warn("Mini App initial snapshot failed", { error: String(error) });
+                cleanup();
+              });
+          },
+          cancel() {
+            if (activeController) removeClient(activeController);
+          },
+        });
+
+        return new Response(stream, { headers: SSE_HEADERS });
+      }
+
+      return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
+    },
+  });
+
+  return {
+    port: server.port ?? options.port,
+    close() {
+      if (closed) return;
+      closed = true;
+      stopLiveLoop();
+      for (const controller of [...clients]) {
+        try {
+          controller.close();
+        } catch {
+          /* Already closed. */
+        }
+      }
+      clients.clear();
+      server.stop(true);
+    },
+  };
+}
