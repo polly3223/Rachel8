@@ -55,8 +55,9 @@ export function parseTodosMarkdown(md: string): TodoData {
     }
   }
 
-  const openCount = sections.reduce((sum, section) => sum + section.items.length, 0);
-  return { lastUpdated, openCount, sections, recentDone };
+  const nonEmptySections = sections.filter((section) => section.items.length > 0);
+  const openCount = nonEmptySections.reduce((sum, section) => sum + section.items.length, 0);
+  return { lastUpdated, openCount, sections: nonEmptySections, recentDone };
 }
 
 async function readTodos(todosPath: string): Promise<TodoData> {

@@ -417,14 +417,15 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
 
   let anyNewTodo = false;
 
+  const visibleSections = todos.sections.filter((section) => section.items.length > 0);
   const fragment = document.createDocumentFragment();
-  if (todos.sections.length === 0) {
+  if (visibleSections.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-box";
     empty.textContent = "Nessun to-do aperto";
     fragment.appendChild(empty);
   } else {
-    for (const section of todos.sections) {
+    for (const section of visibleSections) {
       const card = document.createElement("section");
       card.className = "card";
 
@@ -441,38 +442,31 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
       head.append(heading, count);
       card.appendChild(head);
 
-      if (section.items.length === 0) {
-        const empty = document.createElement("p");
-        empty.className = "empty-row";
-        empty.textContent = "Nessun to-do aperto";
-        card.appendChild(empty);
-      } else {
-        const ul = document.createElement("ul");
-        ul.className = "item-list";
-        for (const item of section.items) {
-          const key = `${section.title}\0${item}`;
+      const ul = document.createElement("ul");
+      ul.className = "item-list";
+      for (const item of section.items) {
+        const key = `${section.title}\0${item}`;
 
-          const li = document.createElement("li");
-          li.className = "todo-item";
-          li.dataset["todoKey"] = key;
-          if (isLiveUpdate && !knownTodoKeys.has(key)) {
-            li.classList.add("live-new");
-            anyNewTodo = true;
-          }
-
-          const dot = document.createElement("span");
-          dot.className = "dot";
-          dot.setAttribute("aria-hidden", "true");
-
-          const body = document.createElement("div");
-          body.className = "todo-text";
-          body.appendChild(renderRichInline(item));
-
-          li.append(dot, body);
-          ul.appendChild(li);
+        const li = document.createElement("li");
+        li.className = "todo-item";
+        li.dataset["todoKey"] = key;
+        if (isLiveUpdate && !knownTodoKeys.has(key)) {
+          li.classList.add("live-new");
+          anyNewTodo = true;
         }
-        card.appendChild(ul);
+
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        dot.setAttribute("aria-hidden", "true");
+
+        const body = document.createElement("div");
+        body.className = "todo-text";
+        body.appendChild(renderRichInline(item));
+
+        li.append(dot, body);
+        ul.appendChild(li);
       }
+      card.appendChild(ul);
       fragment.appendChild(card);
     }
   }

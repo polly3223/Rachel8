@@ -98,7 +98,6 @@ describe("parseTodosMarkdown", () => {
         title: "Work",
         items: ["**Modal (`prem-finetuning`):** check status", "Ship hub"],
       },
-      { title: "Personal", items: [] },
     ]);
     expect(parsed.recentDone).toHaveLength(15);
     expect(parsed.recentDone[0]).toBe("Done item 1");
