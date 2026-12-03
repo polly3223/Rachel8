@@ -105,6 +105,10 @@ html {
   padding: 0;
   block-size: 100%;
   background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  touch-action: pan-y;
+  overscroll-behavior: none;
 }
 
 body {
@@ -117,6 +121,12 @@ body {
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
+  touch-action: pan-y;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .sr-only {
@@ -489,7 +499,7 @@ body {
   font-weight: 600;
   text-align: start;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pan-y;
   user-select: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;

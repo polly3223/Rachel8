@@ -25,6 +25,40 @@ type TabId = "todos" | "status";
 
 const tg = window.Telegram?.WebApp;
 
+function lockNativeViewportZoom(): void {
+  const prevent = (event: Event) => event.preventDefault();
+  document.addEventListener("gesturestart", prevent, { passive: false });
+  document.addEventListener("gesturechange", prevent, { passive: false });
+  document.addEventListener("gestureend", prevent, { passive: false });
+
+  const preventPinch = (event: TouchEvent) => {
+    const scale = (event as TouchEvent & { scale?: number }).scale;
+    if (event.touches.length > 1 || (typeof scale === "number" && scale !== 1)) {
+      event.preventDefault();
+    }
+  };
+  document.addEventListener("touchstart", preventPinch, { passive: false });
+  document.addEventListener("touchmove", preventPinch, { passive: false });
+
+  let lastTouchEnd = 0;
+  document.addEventListener(
+    "touchend",
+    (event) => {
+      const now = Date.now();
+      if (now - lastTouchEnd <= 320) {
+        const target = event.target as HTMLElement | null;
+        if (!target?.closest("button, a, input, textarea, select, [role='tab']")) {
+          event.preventDefault();
+        }
+      }
+      lastTouchEnd = now;
+    },
+    { passive: false },
+  );
+}
+
+lockNativeViewportZoom();
+
 function syncTelegramChrome(): void {
   if (!tg) return;
   if (tg.colorScheme === "light" || tg.colorScheme === "dark") {

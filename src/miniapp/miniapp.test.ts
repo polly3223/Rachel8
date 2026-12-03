@@ -158,9 +158,15 @@ describe("createMiniAppServer", () => {
     ]);
     expect(htmlRes.status).toBe(200);
     expect(htmlRes.headers.get("content-security-policy")).toContain("default-src 'self'");
+    const htmlText = await htmlRes.text();
+    expect(htmlText).toContain("user-scalable=no");
+    expect(htmlText).toContain("maximum-scale=1");
     expect(cssRes.status).toBe(200);
+    expect(await cssRes.text()).toContain("touch-action: pan-y");
     expect(jsRes.status).toBe(200);
-    expect(await jsRes.text()).toContain("/api/events");
+    const jsText = await jsRes.text();
+    expect(jsText).toContain("/api/events");
+    expect(jsText).toContain("gesturestart");
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
     expect((await fetch(`${base}/api/events`)).status).toBe(401);
