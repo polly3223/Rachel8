@@ -573,6 +573,11 @@ body {
   animation: live-flash 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.live-exit,
+.live-exit-done {
+  pointer-events: none;
+}
+
 .live-exit {
   opacity: 0;
   translate: -10px 0;
@@ -588,11 +593,14 @@ body {
   translate: 12px 0;
   background-color: color-mix(in srgb, var(--ok) 20%, transparent);
   box-shadow: inset 3px 0 0 var(--ok);
-  text-decoration: line-through;
   transition:
     opacity 0.48s ease-in,
     translate 0.48s ease-in,
     background-color 0.2s ease-out;
+}
+
+.todo-item.live-exit-done {
+  text-decoration: line-through;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -337,6 +337,7 @@ function connectorBadge(state: ConnectorSummary["state"]): { label: string; tone
 
 function createEmptyRow(text: string): HTMLLIElement {
   const li = document.createElement("li");
+  li.dataset["empty"] = "1";
   const p = document.createElement("p");
   p.className = "empty-row";
   p.textContent = text;
@@ -373,12 +374,38 @@ function createStatusRow(title: string, subtitle: string, badge: { label: string
 
 let hasRendered = false;
 let lastTodosJson = "";
-let lastStatusJson = "";
 let todoRenderSeq = 0;
-const knownTodoKeys = new Set<string>();
+let lastEffort = "";
+let lastEngineValues = new Map<string, string>();
+let lastActiveJson = "";
+let lastWorkersJson = "";
+let lastTasksJson = "";
+let lastConnectorsJson = "";
+let lastRecentJson = "";
 const knownDoneKeys = new Set<string>();
-const knownActiveRunIds = new Set<number>();
-const knownWorkerIds = new Set<number>();
+const listSeq = new WeakMap<HTMLUListElement, number>();
+
+interface LiveItemSpec<T> {
+  key: string;
+  hash: string;
+  data: T;
+}
+
+interface ReconcileResult {
+  added: number;
+  updated: number;
+  removed: number;
+  changed: boolean;
+}
+
+interface ReconcileListOptions<T> {
+  list: HTMLUListElement;
+  items: LiveItemSpec<T>[];
+  emptyText?: string;
+  isLiveUpdate: boolean;
+  createRow: (item: T) => HTMLLIElement;
+  exitClass?: (key: string, row: HTMLLIElement) => "live-exit" | "live-exit-done";
+}
 
 function triggerFlash(element: HTMLElement): void {
   element.classList.remove("live-flash");
@@ -409,6 +436,134 @@ async function waitForExitAnimations(elements: HTMLElement[]): Promise<void> {
   ]);
 }
 
+async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<ReconcileResult> {
+  const { list, items, emptyText, isLiveUpdate, createRow, exitClass } = options;
+  const seq = (listSeq.get(list) ?? 0) + 1;
+  listSeq.set(list, seq);
+
+  const nextKeys = new Set(items.map((item) => item.key));
+  const existingRows = [...list.children].filter(
+    (child): child is HTMLLIElement =>
+      child instanceof HTMLLIElement && Boolean(child.dataset["liveKey"]),
+  );
+  const exiting = existingRows.filter(
+    (row) => !nextKeys.has(row.dataset["liveKey"] ?? "") && row.dataset["closing"] !== "1",
+  );
+
+  if (exiting.length > 0 && isLiveUpdate) {
+    for (const row of exiting) {
+      row.dataset["closing"] = "1";
+      const cls = exitClass ? exitClass(row.dataset["liveKey"] ?? "", row) : "live-exit";
+      row.classList.remove("live-new", "live-flash");
+      row.classList.add(cls);
+    }
+    await waitForExitAnimations(exiting);
+    if (listSeq.get(list) !== seq) {
+      return { added: 0, updated: 0, removed: 0, changed: false };
+    }
+  }
+  for (const row of exiting) row.remove();
+
+  if (items.length === 0) {
+    if (emptyText) {
+      const currentEmpty = list.querySelector<HTMLLIElement>(":scope > li[data-empty='1']");
+      if (!currentEmpty || currentEmpty.textContent !== emptyText || list.children.length !== 1) {
+        list.replaceChildren(createEmptyRow(emptyText));
+      }
+    } else {
+      list.replaceChildren();
+    }
+    return { added: 0, updated: 0, removed: exiting.length, changed: exiting.length > 0 };
+  }
+
+  for (const emptyEl of list.querySelectorAll(":scope > li[data-empty='1']")) {
+    emptyEl.remove();
+  }
+
+  const byKey = new Map<string, HTMLLIElement>();
+  for (const child of [...list.children]) {
+    if (child instanceof HTMLLIElement && child.dataset["liveKey"] && child.dataset["closing"] !== "1") {
+      byKey.set(child.dataset["liveKey"], child);
+    }
+  }
+
+  let added = 0;
+  let updated = 0;
+  let anchorIndex = 0;
+
+  for (const spec of items) {
+    const existing = byKey.get(spec.key);
+    if (existing) {
+      const targetAtPos = list.children[anchorIndex] ?? null;
+      if (targetAtPos !== existing) {
+        list.insertBefore(existing, targetAtPos);
+      }
+      if (existing.dataset["liveHash"] !== spec.hash) {
+        const fresh = createRow(spec.data);
+        existing.className = fresh.className;
+        existing.replaceChildren(...fresh.childNodes);
+        existing.dataset["liveHash"] = spec.hash;
+        if (isLiveUpdate) triggerFlash(existing);
+        updated += 1;
+      }
+    } else {
+      const fresh = createRow(spec.data);
+      fresh.dataset["liveKey"] = spec.key;
+      fresh.dataset["liveHash"] = spec.hash;
+      if (isLiveUpdate) fresh.classList.add("live-new");
+      list.insertBefore(fresh, list.children[anchorIndex] ?? null);
+      added += 1;
+    }
+    anchorIndex += 1;
+  }
+
+  return { added, updated, removed: exiting.length, changed: added + updated + exiting.length > 0 };
+}
+
+function createTodoRow(item: string): HTMLLIElement {
+  const li = document.createElement("li");
+  li.className = "todo-item";
+
+  const dot = document.createElement("span");
+  dot.className = "dot";
+  dot.setAttribute("aria-hidden", "true");
+
+  const body = document.createElement("div");
+  body.className = "todo-text";
+  body.appendChild(renderRichInline(item));
+
+  li.append(dot, body);
+  return li;
+}
+
+function createDoneRow(item: string): HTMLLIElement {
+  const li = document.createElement("li");
+  li.appendChild(renderRichInline(item));
+  return li;
+}
+
+function createTodoSectionCard(title: string, count: number): HTMLElement {
+  const card = document.createElement("section");
+  card.className = "card";
+  card.dataset["sectionKey"] = title;
+
+  const head = document.createElement("div");
+  head.className = "card-head";
+
+  const heading = document.createElement("h2");
+  heading.textContent = title;
+
+  const countEl = document.createElement("span");
+  countEl.className = "card-count";
+  countEl.textContent = String(count);
+
+  head.append(heading, countEl);
+  const ul = document.createElement("ul");
+  ul.className = "item-list";
+  card.append(head, ul);
+  return card;
+}
+
 async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
   const todosJson = JSON.stringify(snapshot.todos);
   if (todosJson === lastTodosJson) return false;
@@ -416,130 +571,135 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
   const seq = ++todoRenderSeq;
 
   const { todos } = snapshot;
-  const nextTodoKeys = new Set<string>();
-  for (const section of todos.sections) {
-    for (const item of section.items) {
-      nextTodoKeys.add(`${section.title}\0${item}`);
-    }
-  }
-  const nextDoneKeys = new Set<string>(todos.recentDone);
-
-  if (isLiveUpdate) {
-    const exiting: HTMLElement[] = [];
-    for (const el of todosSections.querySelectorAll<HTMLLIElement>("li.todo-item[data-todo-key]")) {
-      const key = el.dataset["todoKey"] ?? "";
-      if (key && !nextTodoKeys.has(key)) {
-        const movedToDone = todos.recentDone.some(
-          (doneItem) => !knownDoneKeys.has(doneItem) && doneItem.length > 0,
-        );
-        el.classList.add(movedToDone ? "live-exit-done" : "live-exit");
-        exiting.push(el);
-      }
-    }
-    if (exiting.length > 0) {
-      pulseHaptic();
-      await waitForExitAnimations(exiting);
-      if (seq !== todoRenderSeq) return false;
-    }
-  }
+  const movedToDone =
+    isLiveUpdate &&
+    todos.recentDone.some((doneItem) => !knownDoneKeys.has(doneItem) && doneItem.length > 0);
+  const visibleSections = todos.sections.filter((section) => section.items.length > 0);
+  const nextSectionTitles = new Set(visibleSections.map((section) => section.title));
 
   todosLoading.hidden = true;
   todosSections.hidden = false;
 
+  const prevOpenCount = todosTabCount.textContent;
   todosTabCount.textContent = String(todos.openCount);
   todosTabCount.hidden = false;
 
-  let anyNewTodo = false;
+  // Exit cards whose category disappeared completely (e.g. last item completed)
+  const existingCards = [...todosSections.children].filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && Boolean(child.dataset["sectionKey"]),
+  );
+  const exitingCards = existingCards.filter(
+    (card) => !nextSectionTitles.has(card.dataset["sectionKey"] ?? "") && card.dataset["closing"] !== "1",
+  );
 
-  const visibleSections = todos.sections.filter((section) => section.items.length > 0);
-  const fragment = document.createDocumentFragment();
-  if (visibleSections.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-box";
-    empty.textContent = "Nessun to-do aperto";
-    fragment.appendChild(empty);
-  } else {
-    for (const section of visibleSections) {
-      const card = document.createElement("section");
-      card.className = "card";
-
-      const head = document.createElement("div");
-      head.className = "card-head";
-
-      const heading = document.createElement("h2");
-      heading.textContent = section.title;
-
-      const count = document.createElement("span");
-      count.className = "card-count";
-      count.textContent = String(section.items.length);
-
-      head.append(heading, count);
-      card.appendChild(head);
-
-      const ul = document.createElement("ul");
-      ul.className = "item-list";
-      for (const item of section.items) {
-        const key = `${section.title}\0${item}`;
-
-        const li = document.createElement("li");
-        li.className = "todo-item";
-        li.dataset["todoKey"] = key;
-        if (isLiveUpdate && !knownTodoKeys.has(key)) {
-          li.classList.add("live-new");
-          anyNewTodo = true;
-        }
-
-        const dot = document.createElement("span");
-        dot.className = "dot";
-        dot.setAttribute("aria-hidden", "true");
-
-        const body = document.createElement("div");
-        body.className = "todo-text";
-        body.appendChild(renderRichInline(item));
-
-        li.append(dot, body);
-        ul.appendChild(li);
-      }
-      card.appendChild(ul);
-      fragment.appendChild(card);
+  let anySectionChanged = false;
+  if (exitingCards.length > 0 && isLiveUpdate) {
+    for (const card of exitingCards) {
+      card.dataset["closing"] = "1";
+      card.classList.remove("live-new", "live-flash");
+      card.classList.add(movedToDone ? "live-exit-done" : "live-exit");
     }
+    await waitForExitAnimations(exitingCards);
+    if (seq !== todoRenderSeq) return false;
+    anySectionChanged = true;
   }
-  todosSections.replaceChildren(fragment);
+  for (const card of exitingCards) card.remove();
 
-  knownTodoKeys.clear();
-  for (const key of nextTodoKeys) knownTodoKeys.add(key);
+  if (visibleSections.length === 0) {
+    const existingEmpty = todosSections.querySelector(":scope > .empty-box");
+    if (!existingEmpty || todosSections.children.length !== 1) {
+      const empty = document.createElement("div");
+      empty.className = "empty-box";
+      empty.textContent = "Nessun to-do aperto";
+      todosSections.replaceChildren(empty);
+    }
+  } else {
+    for (const emptyBox of todosSections.querySelectorAll(":scope > .empty-box")) {
+      emptyBox.remove();
+    }
+    const cardsByTitle = new Map<string, HTMLElement>();
+    for (const child of [...todosSections.children]) {
+      if (child instanceof HTMLElement && child.dataset["sectionKey"] && child.dataset["closing"] !== "1") {
+        cardsByTitle.set(child.dataset["sectionKey"], child);
+      }
+    }
 
-  let anyNewDone = false;
+    const listJobs: Array<Promise<ReconcileResult>> = [];
+    let cardIdx = 0;
+    for (const section of visibleSections) {
+      let card = cardsByTitle.get(section.title);
+      const isNewCard = !card;
+      if (!card) {
+        card = createTodoSectionCard(section.title, section.items.length);
+        if (isLiveUpdate) {
+          card.classList.add("live-new");
+          anySectionChanged = true;
+        }
+        todosSections.insertBefore(card, todosSections.children[cardIdx] ?? null);
+      } else {
+        const atPos = todosSections.children[cardIdx] ?? null;
+        if (atPos !== card) todosSections.insertBefore(card, atPos);
+        const countEl = card.querySelector<HTMLSpanElement>(".card-count");
+        const nextCountText = String(section.items.length);
+        if (countEl && countEl.textContent !== nextCountText) {
+          countEl.textContent = nextCountText;
+          if (isLiveUpdate) triggerFlash(countEl);
+        }
+      }
+      cardIdx += 1;
+
+      const ul = card.querySelector<HTMLUListElement>("ul.item-list");
+      if (ul) {
+        listJobs.push(
+          reconcileKeyedList({
+            list: ul,
+            items: section.items.map((item) => ({
+              key: `${section.title}\0${item}`,
+              hash: item,
+              data: item,
+            })),
+            isLiveUpdate: isLiveUpdate && !isNewCard,
+            createRow: createTodoRow,
+            exitClass: () => (movedToDone ? "live-exit-done" : "live-exit"),
+          }),
+        );
+      }
+    }
+    const results = await Promise.all(listJobs);
+    if (seq !== todoRenderSeq) return false;
+    if (results.some((res) => res.changed)) anySectionChanged = true;
+  }
+
+  let doneChanged = false;
   if (todos.recentDone.length > 0) {
     doneAccordion.hidden = false;
     doneSummary.textContent = `Completati di recente (${todos.recentDone.length})`;
-    const doneFrag = document.createDocumentFragment();
-    for (const item of todos.recentDone) {
-      const li = document.createElement("li");
-      if (isLiveUpdate && !knownDoneKeys.has(item)) {
-        li.classList.add("live-new");
-        anyNewDone = true;
-      }
-      li.appendChild(renderRichInline(item));
-      doneFrag.appendChild(li);
+    const doneRes = await reconcileKeyedList({
+      list: doneList,
+      items: todos.recentDone.map((item) => ({ key: item, hash: item, data: item })),
+      isLiveUpdate,
+      createRow: createDoneRow,
+    });
+    if (seq !== todoRenderSeq) return false;
+    doneChanged = doneRes.changed;
+    if (isLiveUpdate && doneRes.added > 0) {
+      triggerFlash(doneToggle);
     }
-    doneList.replaceChildren(doneFrag);
   } else {
     doneAccordion.hidden = true;
     doneList.replaceChildren();
   }
 
   knownDoneKeys.clear();
-  for (const key of nextDoneKeys) knownDoneKeys.add(key);
+  for (const key of todos.recentDone) knownDoneKeys.add(key);
 
-  if (anyNewDone) {
-    triggerFlash(doneToggle);
-  }
-  if (anyNewTodo && activeTab !== "todos") {
-    triggerFlash(todosTabCount);
+  const anyChange = anySectionChanged || doneChanged || (isLiveUpdate && prevOpenCount !== String(todos.openCount));
+  if (isLiveUpdate && anyChange && activeTab !== "todos") {
+    triggerFlash(todosTabCount.hidden ? tabTodos : todosTabCount);
   }
 
-  return anyNewTodo || anyNewDone;
+  return anyChange;
 }
 
 function renderRunItem(run: RunSummary): HTMLLIElement {
@@ -567,11 +727,19 @@ function renderTaskItem(task: TaskSummary): HTMLLIElement {
   });
 }
 
-function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): boolean {
-  const statusJson = JSON.stringify(snapshot.status);
-  if (statusJson === lastStatusJson) return false;
-  lastStatusJson = statusJson;
+function renderConnectorItem(connector: ConnectorSummary): HTMLLIElement {
+  return createStatusRow(connector.name, connector.detail, connectorBadge(connector.state));
+}
 
+function renderRecentRunItem(run: RunSummary): HTMLLIElement {
+  const li = document.createElement("li");
+  const badge = stateBadge(run.state);
+  const kindLabel = run.workerId ? `Worker #${run.workerId}` : run.kind === "telegram" ? "Chat" : "Task";
+  li.textContent = `#${run.id} (${kindLabel}) · ${badge.label} · ${formatClock(run.createdAt)}`;
+  return li;
+}
+
+async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
   const { status } = snapshot;
   statusLoading.hidden = true;
   statusContent.hidden = false;
@@ -584,123 +752,217 @@ function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): boolean {
     statusTabCount.hidden = true;
   }
 
-  effortPill.textContent = `Effort: ${status.effort}`;
+  let anyChanged = false;
 
+  // 1. Effort pill (pinpoint)
+  if (status.effort !== lastEffort) {
+    const prev = lastEffort;
+    lastEffort = status.effort;
+    effortPill.textContent = `Effort: ${status.effort}`;
+    if (isLiveUpdate && prev !== "") {
+      triggerFlash(effortPill);
+      anyChanged = true;
+    }
+  }
+
+  // 2. Engine grid cells (pinpoint per cell)
   const connectedCount = status.connectors.filter((item) => item.state === "connected").length;
   const cells = [
-    { label: "Provider", value: status.provider },
-    { label: "Modello", value: status.model },
-    { label: "Connettori", value: `${connectedCount}/${status.connectors.length}` },
+    { key: "provider", label: "Provider", value: status.provider },
+    { key: "model", label: "Modello", value: status.model },
+    { key: "connectors", label: "Connettori", value: `${connectedCount}/${status.connectors.length}` },
   ];
-  const gridFrag = document.createDocumentFragment();
+  const existingCells = new Map<string, HTMLDivElement>();
+  for (const child of [...engineGrid.children]) {
+    if (child instanceof HTMLDivElement && child.dataset["cellKey"]) {
+      existingCells.set(child.dataset["cellKey"], child);
+    }
+  }
   for (const cell of cells) {
-    const box = document.createElement("div");
-    box.className = "meta-cell";
-    const lbl = document.createElement("span");
-    lbl.className = "meta-label";
-    lbl.textContent = cell.label;
-    const val = document.createElement("span");
-    val.className = "meta-value";
-    val.textContent = cell.value;
-    val.title = cell.value;
-    box.append(lbl, val);
-    gridFrag.appendChild(box);
-  }
-  engineGrid.replaceChildren(gridFrag);
-
-  let anyNewActive = false;
-  const nextRunIds = new Set<number>();
-  activeCount.textContent = String(status.activeRuns.length);
-  if (status.activeRuns.length === 0) {
-    activeList.replaceChildren(createEmptyRow("Nessun lavoro attivo in questo momento"));
-  } else {
-    const frag = document.createDocumentFragment();
-    for (const run of status.activeRuns) {
-      nextRunIds.add(run.id);
-      const li = renderRunItem(run);
-      if (isLiveUpdate && !knownActiveRunIds.has(run.id)) {
-        li.classList.add("live-new");
-        anyNewActive = true;
+    const prevVal = lastEngineValues.get(cell.key);
+    let box = existingCells.get(cell.key);
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "meta-cell";
+      box.dataset["cellKey"] = cell.key;
+      const lbl = document.createElement("span");
+      lbl.className = "meta-label";
+      lbl.textContent = cell.label;
+      const val = document.createElement("span");
+      val.className = "meta-value";
+      val.textContent = cell.value;
+      val.title = cell.value;
+      box.append(lbl, val);
+      engineGrid.appendChild(box);
+    } else if (prevVal !== cell.value) {
+      const val = box.querySelector<HTMLSpanElement>(".meta-value");
+      if (val) {
+        val.textContent = cell.value;
+        val.title = cell.value;
       }
-      frag.appendChild(li);
-    }
-    activeList.replaceChildren(frag);
-  }
-  knownActiveRunIds.clear();
-  for (const id of nextRunIds) knownActiveRunIds.add(id);
-
-  const nextWorkerIds = new Set<number>();
-  workersCount.textContent = String(status.workers.length);
-  if (status.workers.length === 0) {
-    workersList.replaceChildren(createEmptyRow("Nessun worker attivo in questo momento"));
-  } else {
-    const frag = document.createDocumentFragment();
-    for (const worker of status.workers) {
-      nextWorkerIds.add(worker.id);
-      const li = renderWorkerItem(worker);
-      if (isLiveUpdate && !knownWorkerIds.has(worker.id)) {
-        li.classList.add("live-new");
-        anyNewActive = true;
+      if (isLiveUpdate && prevVal !== undefined) {
+        triggerFlash(box);
+        anyChanged = true;
       }
-      frag.appendChild(li);
     }
-    workersList.replaceChildren(frag);
-  }
-  knownWorkerIds.clear();
-  for (const id of nextWorkerIds) knownWorkerIds.add(id);
-
-  tasksCount.textContent = String(status.tasks.length);
-  if (status.tasks.length === 0) {
-    tasksList.replaceChildren(createEmptyRow("Nessuno schedule attivo"));
-  } else {
-    const frag = document.createDocumentFragment();
-    for (const task of status.tasks) frag.appendChild(renderTaskItem(task));
-    tasksList.replaceChildren(frag);
+    lastEngineValues.set(cell.key, cell.value);
   }
 
-  connectorsCount.textContent = `${connectedCount}/${status.connectors.length}`;
-  if (status.connectors.length === 0) {
-    connectorsList.replaceChildren(createEmptyRow("Nessun connettore configurato"));
-  } else {
-    const frag = document.createDocumentFragment();
-    for (const connector of status.connectors) {
-      frag.appendChild(
-        createStatusRow(connector.name, connector.detail, connectorBadge(connector.state)),
+  const succeededRecentRunIds = new Set(
+    status.recentRuns.filter((run) => run.state === "succeeded").map((run) => String(run.id)),
+  );
+  const succeededRecentWorkerIds = new Set(
+    status.recentRuns
+      .filter((run) => run.state === "succeeded" && run.workerId !== null)
+      .map((run) => String(run.workerId)),
+  );
+
+  const jobs: Array<Promise<boolean>> = [];
+
+  // 3. Active runs
+  const activeJson = JSON.stringify(status.activeRuns);
+  if (activeJson !== lastActiveJson) {
+    lastActiveJson = activeJson;
+    const prevCount = activeCount.textContent;
+    activeCount.textContent = String(status.activeRuns.length);
+    if (isLiveUpdate && prevCount !== String(status.activeRuns.length)) {
+      triggerFlash(activeCount);
+    }
+    jobs.push(
+      reconcileKeyedList({
+        list: activeList,
+        items: status.activeRuns.map((run) => ({
+          key: String(run.id),
+          hash: `${run.state}|${run.activity}|${run.startedAt ?? ""}`,
+          data: run,
+        })),
+        emptyText: "Nessun lavoro attivo in questo momento",
+        isLiveUpdate,
+        createRow: renderRunItem,
+        exitClass: (key) => (succeededRecentRunIds.has(key) ? "live-exit-done" : "live-exit"),
+      }).then((res) => res.changed),
+    );
+  }
+
+  // 4. Workers
+  const workersJson = JSON.stringify(status.workers);
+  if (workersJson !== lastWorkersJson) {
+    lastWorkersJson = workersJson;
+    const prevCount = workersCount.textContent;
+    workersCount.textContent = String(status.workers.length);
+    if (isLiveUpdate && prevCount !== String(status.workers.length)) {
+      triggerFlash(workersCount);
+    }
+    jobs.push(
+      reconcileKeyedList({
+        list: workersList,
+        items: status.workers.map((worker) => ({
+          key: String(worker.id),
+          hash: `${worker.name}|${worker.state}|${worker.activity}|${worker.turns}/${worker.maxTurns}|${worker.stopped}`,
+          data: worker,
+        })),
+        emptyText: "Nessun worker attivo in questo momento",
+        isLiveUpdate,
+        createRow: renderWorkerItem,
+        exitClass: (key) => (succeededRecentWorkerIds.has(key) ? "live-exit-done" : "live-exit"),
+      }).then((res) => res.changed),
+    );
+  }
+
+  // 5. Scheduled tasks
+  const tasksJson = JSON.stringify(status.tasks);
+  if (tasksJson !== lastTasksJson) {
+    lastTasksJson = tasksJson;
+    const prevCount = tasksCount.textContent;
+    tasksCount.textContent = String(status.tasks.length);
+    if (isLiveUpdate && prevCount !== String(status.tasks.length)) {
+      triggerFlash(tasksCount);
+    }
+    jobs.push(
+      reconcileKeyedList({
+        list: tasksList,
+        items: status.tasks.map((task) => ({
+          key: String(task.id),
+          hash: `${task.name}|${task.type}|${task.cron ?? ""}|${task.timezone}|${task.nextRun}`,
+          data: task,
+        })),
+        emptyText: "Nessuno schedule attivo",
+        isLiveUpdate,
+        createRow: renderTaskItem,
+      }).then((res) => res.changed),
+    );
+  }
+
+  // 6. Connectors
+  const connectorsJson = JSON.stringify(status.connectors);
+  if (connectorsJson !== lastConnectorsJson) {
+    lastConnectorsJson = connectorsJson;
+    const nextConnCount = `${connectedCount}/${status.connectors.length}`;
+    if (isLiveUpdate && connectorsCount.textContent !== nextConnCount) {
+      triggerFlash(connectorsCount);
+    }
+    connectorsCount.textContent = nextConnCount;
+    jobs.push(
+      reconcileKeyedList({
+        list: connectorsList,
+        items: status.connectors.map((connector) => ({
+          key: connector.name,
+          hash: `${connector.type}|${connector.state}|${connector.detail}`,
+          data: connector,
+        })),
+        emptyText: "Nessun connettore configurato",
+        isLiveUpdate,
+        createRow: renderConnectorItem,
+      }).then((res) => res.changed),
+    );
+  }
+
+  // 7. Recent runs
+  const recentJson = JSON.stringify(status.recentRuns);
+  if (recentJson !== lastRecentJson) {
+    lastRecentJson = recentJson;
+    if (status.recentRuns.length > 0) {
+      recentAccordion.hidden = false;
+      recentSummary.textContent = `Ultimi turni (${status.recentRuns.length})`;
+      jobs.push(
+        reconcileKeyedList({
+          list: recentList,
+          items: status.recentRuns.map((run) => ({
+            key: String(run.id),
+            hash: `${run.state}|${run.activity}|${run.createdAt}`,
+            data: run,
+          })),
+          isLiveUpdate,
+          createRow: renderRecentRunItem,
+        }).then((res) => {
+          if (isLiveUpdate && res.added > 0) triggerFlash(recentToggle);
+          return res.changed;
+        }),
       );
+    } else {
+      recentAccordion.hidden = true;
+      recentList.replaceChildren();
     }
-    connectorsList.replaceChildren(frag);
   }
 
-  if (status.recentRuns.length > 0) {
-    recentAccordion.hidden = false;
-    recentSummary.textContent = `Ultimi turni (${status.recentRuns.length})`;
-    const frag = document.createDocumentFragment();
-    for (const run of status.recentRuns) {
-      const li = document.createElement("li");
-      const badge = stateBadge(run.state);
-      const kindLabel = run.workerId ? `Worker #${run.workerId}` : run.kind === "telegram" ? "Chat" : "Task";
-      li.textContent = `#${run.id} (${kindLabel}) · ${badge.label} · ${formatClock(run.createdAt)}`;
-      frag.appendChild(li);
-    }
-    recentList.replaceChildren(frag);
-  } else {
-    recentAccordion.hidden = true;
-    recentList.replaceChildren();
+  const sectionChanges = await Promise.all(jobs);
+  if (sectionChanges.some(Boolean)) anyChanged = true;
+
+  if (isLiveUpdate && anyChanged && activeTab !== "status") {
+    triggerFlash(statusTabCount.hidden ? tabStatus : statusTabCount);
   }
 
-  if (anyNewActive && activeTab !== "status") {
-    triggerFlash(statusTabCount);
-  }
-
-  return anyNewActive;
+  return anyChanged;
 }
 
 function renderSnapshot(snapshot: HubSnapshot): void {
   showBanner(null);
   const isLiveUpdate = hasRendered;
   hasRendered = true;
-  const statusChanged = renderStatus(snapshot, isLiveUpdate);
-  void renderTodos(snapshot, isLiveUpdate).then((todosChanged) => {
+  void Promise.all([
+    renderStatus(snapshot, isLiveUpdate),
+    renderTodos(snapshot, isLiveUpdate),
+  ]).then(([statusChanged, todosChanged]) => {
     if (isLiveUpdate && (todosChanged || statusChanged)) {
       pulseHaptic();
     }
@@ -712,11 +974,21 @@ function renderSnapshot(snapshot: HubSnapshot): void {
   footerMeta.textContent = parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
 }
 
+const STREAM_STALE_MS = 45_000;
 let streamAbort: AbortController | null = null;
 let reconnectTimer: number | null = null;
+let staleTimer: number | null = null;
 let reconnectDelayMs = 1000;
 
+function clearStaleTimer(): void {
+  if (staleTimer !== null) {
+    window.clearTimeout(staleTimer);
+    staleTimer = null;
+  }
+}
+
 function stopStream(): void {
+  clearStaleTimer();
   if (reconnectTimer !== null) {
     window.clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -753,7 +1025,18 @@ async function connectStream(): Promise<void> {
   const controller = new AbortController();
   streamAbort = controller;
 
+  const armStaleWatchdog = () => {
+    clearStaleTimer();
+    staleTimer = window.setTimeout(() => {
+      if (streamAbort !== controller || controller.signal.aborted) return;
+      streamAbort = null;
+      controller.abort();
+      scheduleReconnect();
+    }, STREAM_STALE_MS);
+  };
+
   try {
+    armStaleWatchdog();
     const response = await fetch("/api/events", {
       method: "GET",
       headers: {
@@ -765,6 +1048,7 @@ async function connectStream(): Promise<void> {
     });
 
     if (response.status === 401 || response.status === 403) {
+      clearStaleTimer();
       setConnectionState("error", "Accesso negato");
       todosLoading.hidden = true;
       statusLoading.hidden = true;
@@ -778,6 +1062,7 @@ async function connectStream(): Promise<void> {
 
     reconnectDelayMs = 1000;
     setConnectionState("live", "Live");
+    armStaleWatchdog();
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -786,6 +1071,7 @@ async function connectStream(): Promise<void> {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      armStaleWatchdog();
       buffer += decoder.decode(value, { stream: true });
 
       let boundary = buffer.indexOf("\n\n");
@@ -808,10 +1094,14 @@ async function connectStream(): Promise<void> {
       }
     }
 
+    clearStaleTimer();
+    if (streamAbort === controller) streamAbort = null;
     if (!controller.signal.aborted) {
       scheduleReconnect();
     }
   } catch (error) {
+    clearStaleTimer();
+    if (streamAbort === controller) streamAbort = null;
     if (controller.signal.aborted) return;
     if (error instanceof Error) {
       setConnectionState("connecting", "Offline");
@@ -826,6 +1116,20 @@ document.addEventListener("visibilitychange", () => {
     void connectStream();
   } else {
     stopStream();
+  }
+});
+
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted || streamAbort === null) {
+    reconnectDelayMs = 1000;
+    void connectStream();
+  }
+});
+
+window.addEventListener("focus", () => {
+  if (document.visibilityState === "visible" && streamAbort === null) {
+    reconnectDelayMs = 1000;
+    void connectStream();
   }
 });
 

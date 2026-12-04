@@ -103,7 +103,7 @@ export async function createMiniAppServer(
   let lastFingerprint = "";
   let refreshRunning = false;
   let refreshPending = false;
-  let watcher: FSWatcher | null = null;
+  const watchers: FSWatcher[] = [];
   let watchDebounce: ReturnType<typeof setTimeout> | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -158,27 +158,66 @@ export async function createMiniAppServer(
     }
   }
 
+  function scheduleWatchRefresh(): void {
+    if (watchDebounce) clearTimeout(watchDebounce);
+    watchDebounce = setTimeout(() => {
+      watchDebounce = null;
+      void refreshAndBroadcast();
+    }, 80);
+  }
+
+  function collectWatchTargets(): Map<string, Set<string> | null> {
+    const targets = new Map<string, Set<string> | null>();
+    const addFiles = (dir: string, files: string[] | null) => {
+      if (!existsSync(dir)) return;
+      const existing = targets.get(dir);
+      if (files === null || existing === null) {
+        targets.set(dir, null);
+        return;
+      }
+      const set = existing ?? new Set<string>();
+      for (const file of files) set.add(file);
+      targets.set(dir, set);
+    };
+
+    addFiles(dirname(options.todosPath), [basename(options.todosPath)]);
+
+    const dbFile = options.store.db.filename;
+    if (dbFile && dbFile !== ":memory:") {
+      const dbName = basename(dbFile);
+      addFiles(dirname(dbFile), [dbName, `${dbName}-wal`, `${dbName}-shm`]);
+    }
+
+    addFiles(join(options.sharedDir, "rachel-memory"), [
+      "tasks.db",
+      "tasks.db-wal",
+      "tasks.db-shm",
+      "antigravity-settings.json",
+      "runtime-settings.json",
+    ]);
+    addFiles(join(options.sharedDir, "vault", "mcp"), ["connectors.json", "fluso.json"]);
+    addFiles(join(options.sharedDir, "vault", "mcp", "oauth"), null);
+
+    return targets;
+  }
+
   function startLiveLoop(): void {
     if (closed || pollTimer) return;
 
-    const todosDir = dirname(options.todosPath);
-    const todosName = basename(options.todosPath);
-    if (existsSync(todosDir)) {
+    for (const [dir, allowedFiles] of collectWatchTargets()) {
       try {
-        watcher = watch(todosDir, (_eventType, filename) => {
-          if (filename && String(filename) !== todosName) return;
-          if (watchDebounce) clearTimeout(watchDebounce);
-          watchDebounce = setTimeout(() => {
-            watchDebounce = null;
-            void refreshAndBroadcast();
-          }, 80);
+        const w = watch(dir, (_eventType, filename) => {
+          if (allowedFiles && filename && !allowedFiles.has(String(filename))) return;
+          scheduleWatchRefresh();
         });
-        watcher.on("error", () => {
-          watcher?.close();
-          watcher = null;
+        w.on("error", () => {
+          w.close();
+          const idx = watchers.indexOf(w);
+          if (idx !== -1) watchers.splice(idx, 1);
         });
+        watchers.push(w);
       } catch {
-        watcher = null;
+        /* Fallback polling remains active. */
       }
     }
 
@@ -196,8 +235,9 @@ export async function createMiniAppServer(
       clearTimeout(watchDebounce);
       watchDebounce = null;
     }
-    watcher?.close();
-    watcher = null;
+    while (watchers.length > 0) {
+      watchers.pop()?.close();
+    }
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -206,6 +246,7 @@ export async function createMiniAppServer(
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
     }
+    lastFingerprint = "";
   }
 
   function authorize(req: Request): Response | null {
@@ -293,8 +334,13 @@ export async function createMiniAppServer(
             void readSnapshot()
               .then(({ snapshot, fingerprint }) => {
                 if (closed || !clients.has(controller)) return;
+                const changedForOthers = lastFingerprint !== "" && fingerprint !== lastFingerprint;
                 lastFingerprint = fingerprint;
-                controller.enqueue(formatSseEvent("hub", snapshot));
+                if (changedForOthers) {
+                  broadcastChunk(formatSseEvent("hub", snapshot));
+                } else {
+                  controller.enqueue(formatSseEvent("hub", snapshot));
+                }
               })
               .catch((error) => {
                 logger.warn("Mini App initial snapshot failed", { error: String(error) });

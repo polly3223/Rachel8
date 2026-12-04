@@ -167,6 +167,9 @@ describe("createMiniAppServer", () => {
     const jsText = await jsRes.text();
     expect(jsText).toContain("/api/events");
     expect(jsText).toContain("gesturestart");
+    expect(jsText).toContain("live-exit-done");
+    expect(jsText).toContain("pageshow");
+    expect(jsText).toContain("liveKey");
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
     expect((await fetch(`${base}/api/events`)).status).toBe(401);
@@ -246,5 +249,108 @@ describe("createMiniAppServer", () => {
 
     abort.abort();
     await reader.cancel().catch(() => {});
+  });
+
+  test("watches tasks.db/settings/connectors via fs.watch and broadcasts multi-client changes without losing updates", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-live-"));
+    cleanupPaths.push(dir);
+    const memDir = join(dir, "rachel-memory");
+    const todosPath = join(memDir, "context", "todos.md");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(memDir, "context"), { recursive: true });
+    await writeFile(todosPath, "Last updated: 2026-12-04\n\n## Ops\n- [ ] Base\n", "utf8");
+    await setReasoningEffort(dir, "xhigh", "antigravity");
+
+    const dbPath = join(memDir, "tasks.db");
+    const store = new WorkStore(dbPath);
+    stores.push(store);
+    // Second independent connection simulates external MCP rachel_tasks subprocess writes
+    const externalStore = new WorkStore(dbPath);
+    stores.push(externalStore);
+
+    // Long poll interval (60s) proves fs.watch + multi-client broadcast drive updates immediately
+    const server = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      pollIntervalMs: 60_000,
+      heartbeatIntervalMs: 60_000,
+    });
+    handles.push(server);
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const validHeader = { "X-Telegram-Init-Data": signInitData(OWNER_ID) };
+
+    const openClient = async () => {
+      const abort = new AbortController();
+      const res = await fetch(`${base}/api/events`, { headers: validHeader, signal: abort.signal });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const nextEvent = async (timeoutMs = 3_000): Promise<HubSnapshot> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const idx = buffer.indexOf("\n\n");
+          if (idx !== -1) {
+            const block = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            const dataLine = block.split(/\r?\n/).find((line) => line.startsWith("data:"));
+            if (dataLine) return JSON.parse(dataLine.slice(5).trim()) as HubSnapshot;
+            continue;
+          }
+          const chunk = await Promise.race([
+            reader.read(),
+            Bun.sleep(deadline - Date.now()).then(() => {
+              throw new Error("Timed out waiting for SSE event");
+            }),
+          ]);
+          if (chunk.done) throw new Error("SSE stream closed unexpectedly");
+          buffer += decoder.decode(chunk.value, { stream: true });
+        }
+        throw new Error("Timed out waiting for SSE event");
+      };
+      return {
+        nextEvent,
+        close: async () => {
+          abort.abort();
+          await reader.cancel().catch(() => {});
+        },
+      };
+    };
+
+    const clientA = await openClient();
+    const initialA = await clientA.nextEvent();
+    expect(initialA.status.tasks).toHaveLength(0);
+    expect(initialA.status.effort).toBe("xhigh");
+
+    // 1. Add a scheduled task from external SQLite connection -> fs.watch pushes immediately
+    externalStore.add(
+      "weekly-feedback-logs",
+      "agent",
+      { prompt: "Curate logs", context: "feedback-logs" },
+      { cron: "0 5 * * 5", timezone: "Europe/Rome" },
+    );
+    const afterTaskAdd = await clientA.nextEvent();
+    expect(afterTaskAdd.status.tasks.map((t) => t.name)).toEqual(["weekly-feedback-logs"]);
+
+    // 2. Effort change -> fs.watch on antigravity-settings.json pushes immediately
+    await setReasoningEffort(dir, "high", "antigravity");
+    const afterEffort = await clientA.nextEvent();
+    expect(afterEffort.status.effort).toBe("high");
+
+    // 3. Multi-client race test: cancel task and immediately connect Client B; BOTH A and B must see removal
+    externalStore.cancelSchedule("weekly-feedback-logs");
+    const clientB = await openClient();
+    const [updateA, initialB] = await Promise.all([clientA.nextEvent(), clientB.nextEvent()]);
+    expect(updateA.status.tasks).toHaveLength(0);
+    expect(initialB.status.tasks).toHaveLength(0);
+
+    await Promise.all([clientA.close(), clientB.close()]);
   });
 });
