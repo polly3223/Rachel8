@@ -10,6 +10,7 @@ import {
   ELEVENLABS_OUTPUT_FORMAT,
   MAX_SPEAK_CHARS,
   loadElevenLabsKey,
+  loadPronunciationLocators,
   resolveAmbientPath,
   resolveSpeed,
   synthesizeSpeech,
@@ -71,6 +72,29 @@ describe("speed and ambient resolution", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test("loads optional pronunciation dictionary locator from shared voice folder or env", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rachel-pron-"));
+    try {
+      expect(await loadPronunciationLocators(dir, undefined)).toEqual([]);
+      mkdirSync(join(dir, "voice"), { recursive: true });
+      await Bun.write(
+        join(dir, "voice", "pronunciation-locator.json"),
+        JSON.stringify({ pronunciation_dictionary_id: "dict_1", version_id: "ver_1", name: "extra" }),
+      );
+      expect(await loadPronunciationLocators(dir, undefined)).toEqual([
+        { pronunciation_dictionary_id: "dict_1", version_id: "ver_1" },
+      ]);
+      expect(await loadPronunciationLocators(dir, "off")).toEqual([]);
+      expect(await loadPronunciationLocators(dir, "none")).toEqual([]);
+      expect(await loadPronunciationLocators(dir, "dict_env:ver_env")).toEqual([
+        { pronunciation_dictionary_id: "dict_env", version_id: "ver_env" },
+      ]);
+      await Bun.write(join(dir, "voice", "pronunciation-locator.json"), "{not-json");
+      expect(await loadPronunciationLocators(dir, undefined)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("synthesizeSpeech", () => {
@@ -87,6 +111,7 @@ describe("synthesizeSpeech", () => {
 
     const result = await synthesizeSpeech("  Ciao Lorenzo!  ", {
       apiKey: "sk_test_dummy",
+      pronunciationLocators: [],
       fetchImpl: mockFetch,
     });
 
@@ -103,6 +128,32 @@ describe("synthesizeSpeech", () => {
     expect(result.characters).toBe(13);
     expect(result.creditsUsed).toBe(12);
     expect(result.audio.byteLength).toBe(fakeOgg.byteLength);
+  });
+
+  test("forwards pronunciation_dictionary_locators when configured", async () => {
+    const bodies: unknown[] = [];
+    const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
+    const mockFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(fakeOgg, { status: 200 });
+    }) as typeof fetch;
+
+    await synthesizeSpeech("Hello", {
+      apiKey: "sk_test_dummy",
+      pronunciationLocators: [{ pronunciation_dictionary_id: "dict_a", version_id: "ver_a" }],
+      fetchImpl: mockFetch,
+    });
+
+    expect(bodies).toEqual([
+      {
+        text: "Hello",
+        model_id: DEFAULT_ELEVENLABS_MODEL_ID,
+        voice_settings: { speed: DEFAULT_ELEVENLABS_SPEED },
+        pronunciation_dictionary_locators: [
+          { pronunciation_dictionary_id: "dict_a", version_id: "ver_a" },
+        ],
+      },
+    ]);
   });
 
   test("rejects empty or oversized text before calling network", async () => {

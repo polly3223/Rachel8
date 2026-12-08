@@ -11,6 +11,30 @@ export const ELEVENLABS_OUTPUT_FORMAT = "opus_48000_64";
 export const MAX_SPEAK_CHARS = 5000;
 
 const vaultSchema = z.object({ api_key: z.string().min(1) });
+const locatorSchema = z.object({
+  pronunciation_dictionary_id: z.string().min(1),
+  version_id: z.string().min(1),
+});
+const locatorFileSchema = z.union([locatorSchema, z.array(locatorSchema).max(3)]);
+
+export type PronunciationDictionaryLocator = z.infer<typeof locatorSchema>;
+
+export async function loadPronunciationLocators(
+  sharedDir = env.SHARED_FOLDER_PATH,
+  envLocator = Bun.env["ELEVENLABS_PRONUNCIATION_DICTIONARY"],
+): Promise<PronunciationDictionaryLocator[]> {
+  const configured = envLocator?.trim();
+  if (configured?.toLowerCase() === "none" || configured?.toLowerCase() === "off") return [];
+  if (configured) {
+    const [id, version] = configured.split(":").map((part) => part.trim());
+    if (id && version) return [{ pronunciation_dictionary_id: id, version_id: version }];
+  }
+  const file = Bun.file(join(sharedDir, "voice", "pronunciation-locator.json"));
+  if (!(await file.exists())) return [];
+  const parsed = locatorFileSchema.safeParse(await file.json().catch(() => null));
+  if (!parsed.success) return [];
+  return Array.isArray(parsed.data) ? parsed.data : [parsed.data];
+}
 
 export async function loadElevenLabsKey(
   sharedDir = env.SHARED_FOLDER_PATH,
@@ -94,6 +118,7 @@ export interface SynthesizeOptions {
   voiceId?: string;
   modelId?: string;
   speed?: number;
+  pronunciationLocators?: PronunciationDictionaryLocator[];
   apiKey?: string;
   sharedDir?: string;
   fetchImpl?: typeof fetch;
@@ -123,7 +148,12 @@ export async function synthesizeSpeech(
   const modelId =
     options.modelId?.trim() || Bun.env["ELEVENLABS_MODEL_ID"]?.trim() || DEFAULT_ELEVENLABS_MODEL_ID;
   const speed = resolveSpeed(options.speed);
+  const locators =
+    options.pronunciationLocators ?? (await loadPronunciationLocators(options.sharedDir));
   const fetcher = options.fetchImpl ?? fetch;
+
+  const payload: Record<string, unknown> = { text, model_id: modelId, voice_settings: { speed } };
+  if (locators.length > 0) payload["pronunciation_dictionary_locators"] = locators;
 
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${ELEVENLABS_OUTPUT_FORMAT}`;
   const response = await fetcher(url, {
@@ -133,7 +163,7 @@ export async function synthesizeSpeech(
       "Content-Type": "application/json",
       Accept: "audio/opus",
     },
-    body: JSON.stringify({ text, model_id: modelId, voice_settings: { speed } }),
+    body: JSON.stringify(payload),
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
   });
