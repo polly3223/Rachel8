@@ -11,6 +11,7 @@ import {
   MAX_SPEAK_CHARS,
   loadElevenLabsKey,
   loadPronunciationLocators,
+  normalizeSpeechText,
   resolveAmbientPath,
   resolveSpeed,
   synthesizeSpeech,
@@ -50,12 +51,24 @@ describe("loadElevenLabsKey", () => {
 });
 
 describe("speed and ambient resolution", () => {
-  test("defaults speed to 1.15 and rejects out-of-range values", () => {
+  test("defaults speed to 1.12 and rejects out-of-range values", () => {
     expect(resolveSpeed(undefined, undefined)).toBe(DEFAULT_ELEVENLABS_SPEED);
     expect(resolveSpeed(1.2, undefined)).toBe(1.2);
     expect(resolveSpeed(undefined, "1.05")).toBe(1.05);
     expect(() => resolveSpeed(1.5, undefined)).toThrow("Invalid ElevenLabs voice speed");
     expect(() => resolveSpeed(0.5, undefined)).toThrow("Invalid ElevenLabs voice speed");
+  });
+
+  test("normalizes markdown, code identifiers, and tok/s without mangling URLs", () => {
+    expect(
+      normalizeSpeechText("Usa `attest()` con **fail-closed** a 46 tok/s su ENG-1321"),
+    ).toBe("Usa attest con fail closed a 46 token al secondo su ENG 1321");
+    expect(normalizeSpeechText("Runs at 46 tok/s with stale-while-revalidate")).toBe(
+      "Runs at 46 tokens per second with stale while revalidate",
+    );
+    expect(normalizeSpeechText("See https://example.com/foo-bar for e-mail")).toBe(
+      "See https://example.com/foo-bar for e-mail",
+    );
   });
 
   test("resolves shared ambient file when present and respects off/none", async () => {
@@ -98,7 +111,7 @@ describe("speed and ambient resolution", () => {
 });
 
 describe("synthesizeSpeech", () => {
-  test("calls ElevenLabs TTS with opus_48000_64, speed 1.15, and parses character-cost", async () => {
+  test("calls ElevenLabs TTS with eleven_v4, opus_48000_64, speed 1.12, and parses character-cost", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {

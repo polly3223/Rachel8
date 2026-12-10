@@ -5,10 +5,30 @@ import { env } from "../config/env.ts";
 import { sendArtifact } from "./delivery.ts";
 
 export const DEFAULT_ELEVENLABS_VOICE_ID = "cgSgspJ2msm6clMCkdW9";
-export const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4_turbo";
-export const DEFAULT_ELEVENLABS_SPEED = 1.15;
+export const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4";
+export const DEFAULT_ELEVENLABS_SPEED = 1.12;
 export const ELEVENLABS_OUTPUT_FORMAT = "opus_48000_64";
 export const MAX_SPEAK_CHARS = 5000;
+
+const ITALIAN_HINT = /\b(il|la|le|gli|del|della|per|che|con|non|sono|nel|sul|alla|dei|degli)\b/i;
+
+export function normalizeSpeechText(rawText: string): string {
+  const tokUnit = ITALIAN_HINT.test(rawText) ? "token al secondo" : "tokens per second";
+  return rawText
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\btok\/(?:sec|s)\b/gi, tokUnit)
+    .replace(/\b([A-Za-z_]\w*)\(\)/g, "$1")
+    .replace(/\b([A-Z]{2,5})-(\d{2,5})\b/g, "$1 $2")
+    .split(/(\s+)/)
+    .map((part) =>
+      part.includes("://") ? part : part.replace(/(?<=[A-Za-z]{2,})-(?=[A-Za-z]{2,})/g, " "),
+    )
+    .join("")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
 
 const vaultSchema = z.object({ api_key: z.string().min(1) });
 const locatorSchema = z.object({
@@ -137,7 +157,7 @@ export async function synthesizeSpeech(
   rawText: string,
   options: SynthesizeOptions = {},
 ): Promise<SynthesizedSpeech> {
-  const text = rawText.trim();
+  const text = normalizeSpeechText(rawText);
   if (!text) throw new Error("Speech text cannot be empty");
   if (text.length > MAX_SPEAK_CHARS) {
     throw new Error(`Speech text exceeds ${MAX_SPEAK_CHARS} characters (${text.length})`);
