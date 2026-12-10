@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  interpolate-size: allow-keywords;
 
   --fallback-bg-light: #f2f2f7;
   --fallback-bg-dark: #0f1419;
@@ -342,7 +343,9 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
-.todo-item:last-child {
+.todo-item:last-child,
+.todo-item:has(+ .live-exit:last-child),
+.todo-item:has(+ .live-exit-done:last-child) {
   border-bottom: none;
 }
 
@@ -358,6 +361,31 @@ body {
 
 .todo-text {
   min-inline-size: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+#panel-todos .todo-text,
+#panel-todos .done-list li {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  cursor: text;
+}
+
+.todo-sublist {
+  list-style: disc;
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--ink) 86%, var(--muted));
+}
+
+.todo-sublist li {
   overflow-wrap: anywhere;
 }
 
@@ -573,9 +601,21 @@ body {
   animation: live-flash 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.todo-item,
+.status-row,
+.done-list li,
+#todos-sections > .card {
+  block-size: auto;
+}
+
 .live-exit,
 .live-exit-done {
   pointer-events: none;
+  overflow: hidden;
+  block-size: 0;
+  padding-block: 0;
+  border-block-width: 0;
+  margin-block: 0;
 }
 
 .live-exit {
@@ -583,9 +623,13 @@ body {
   translate: -10px 0;
   background-color: color-mix(in srgb, var(--err) 14%, transparent);
   transition:
-    opacity 0.42s ease-in,
-    translate 0.42s ease-in,
-    background-color 0.2s ease-out;
+    opacity 0.28s ease-in,
+    translate 0.28s ease-in,
+    block-size 0.3s ease-in-out 0.1s,
+    padding-block 0.3s ease-in-out 0.1s,
+    border-block-width 0.2s ease-in-out 0.1s,
+    margin-block 0.3s ease-in-out 0.1s,
+    background-color 0.18s ease-out;
 }
 
 .live-exit-done {
@@ -594,9 +638,13 @@ body {
   background-color: color-mix(in srgb, var(--ok) 20%, transparent);
   box-shadow: inset 3px 0 0 var(--ok);
   transition:
-    opacity 0.48s ease-in,
-    translate 0.48s ease-in,
-    background-color 0.2s ease-out;
+    opacity 0.32s ease-in,
+    translate 0.32s ease-in,
+    block-size 0.32s ease-in-out 0.12s,
+    padding-block 0.32s ease-in-out 0.12s,
+    border-block-width 0.2s ease-in-out 0.12s,
+    margin-block 0.32s ease-in-out 0.12s,
+    background-color 0.18s ease-out;
 }
 
 .todo-item.live-exit-done {
@@ -618,7 +666,7 @@ body {
   .live-exit,
   .live-exit-done {
     translate: none;
-    transition-duration: 0.15s;
+    transition: none !important;
   }
 }
 

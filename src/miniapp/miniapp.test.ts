@@ -102,6 +102,33 @@ describe("parseTodosMarkdown", () => {
     expect(parsed.recentDone).toHaveLength(15);
     expect(parsed.recentDone[0]).toBe("Done item 1");
   });
+
+  test("attaches indented open sub-bullets to parent todo and ignores completed sub-bullets", () => {
+    const md = [
+      "Last updated: 2026-12-10",
+      "",
+      "## Customer",
+      "- [ ] **Tagliabue & Partners:**",
+      "  - PR pronta `#1280`",
+      "  - [ ] Verificare Google Docs e Sheets",
+      "  - [x] Gia completato (da escludere)",
+      "- [ ] Single flat todo",
+      "",
+      "  - Stray indented line after blank line must not attach",
+    ].join("\n");
+
+    const parsed = parseTodosMarkdown(md);
+    expect(parsed.openCount).toBe(2);
+    expect(parsed.sections).toEqual([
+      {
+        title: "Customer",
+        items: [
+          "**Tagliabue & Partners:**\n- PR pronta `#1280`\n- Verificare Google Docs e Sheets",
+          "Single flat todo",
+        ],
+      },
+    ]);
+  });
 });
 
 describe("createMiniAppServer", () => {
@@ -162,7 +189,11 @@ describe("createMiniAppServer", () => {
     expect(htmlText).toContain("user-scalable=no");
     expect(htmlText).toContain("maximum-scale=1");
     expect(cssRes.status).toBe(200);
-    expect(await cssRes.text()).toContain("touch-action: pan-y");
+    const cssText = await cssRes.text();
+    expect(cssText).toContain("touch-action: pan-y");
+    expect(cssText).toContain("interpolate-size: allow-keywords");
+    expect(cssText).toContain("#panel-todos .todo-text");
+    expect(cssText).toContain("user-select: text");
     expect(jsRes.status).toBe(200);
     const jsText = await jsRes.text();
     expect(jsText).toContain("/api/events");
@@ -170,6 +201,7 @@ describe("createMiniAppServer", () => {
     expect(jsText).toContain("live-exit-done");
     expect(jsText).toContain("pageshow");
     expect(jsText).toContain("liveKey");
+    expect(jsText).toContain("todo-sublist");
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
     expect((await fetch(`${base}/api/events`)).status).toBe(401);

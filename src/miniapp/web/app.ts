@@ -47,7 +47,7 @@ function lockNativeViewportZoom(): void {
       const now = Date.now();
       if (now - lastTouchEnd <= 320) {
         const target = event.target as HTMLElement | null;
-        if (!target?.closest("button, a, input, textarea, select, [role='tab']")) {
+        if (!target?.closest("button, a, input, textarea, select, [role='tab'], .todo-text, #done-list")) {
           event.preventDefault();
         }
       }
@@ -425,14 +425,14 @@ function pulseHaptic(): void {
 }
 
 async function waitForExitAnimations(elements: HTMLElement[]): Promise<void> {
-  const running = elements.flatMap((element) => element.getAnimations());
-  if (running.length === 0) {
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
-    return;
-  }
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const running = elements.flatMap((element) =>
+    element.getAnimations().filter((animation) => animation instanceof CSSTransition),
+  );
+  if (running.length === 0) return;
   await Promise.race([
     Promise.allSettled(running.map((animation) => animation.finished)),
-    new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 650)),
   ]);
 }
 
@@ -446,23 +446,37 @@ async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<
     (child): child is HTMLLIElement =>
       child instanceof HTMLLIElement && Boolean(child.dataset["liveKey"]),
   );
-  const exiting = existingRows.filter(
-    (row) => !nextKeys.has(row.dataset["liveKey"] ?? "") && row.dataset["closing"] !== "1",
-  );
 
-  if (exiting.length > 0 && isLiveUpdate) {
-    for (const row of exiting) {
+  // If a previously exiting item re-appeared before removal, cancel its closing state
+  for (const row of existingRows) {
+    const key = row.dataset["liveKey"] ?? "";
+    if (row.dataset["closing"] === "1" && nextKeys.has(key)) {
+      delete row.dataset["closing"];
+      row.classList.remove("live-exit", "live-exit-done");
+    }
+  }
+
+  // Track ALL rows absent from nextKeys — including already-closing rows from a superseded SSE
+  // pass — so rapid back-to-back updates can never orphan invisible closing nodes.
+  const allRemoved = existingRows.filter(
+    (row) => !nextKeys.has(row.dataset["liveKey"] ?? ""),
+  );
+  const newlyExiting = allRemoved.filter((row) => row.dataset["closing"] !== "1");
+
+  if (allRemoved.length > 0 && isLiveUpdate) {
+    for (const row of newlyExiting) {
       row.dataset["closing"] = "1";
       const cls = exitClass ? exitClass(row.dataset["liveKey"] ?? "", row) : "live-exit";
       row.classList.remove("live-new", "live-flash");
       row.classList.add(cls);
     }
-    await waitForExitAnimations(exiting);
+    if (newlyExiting.length > 0) void list.offsetHeight;
+    await waitForExitAnimations(allRemoved);
     if (listSeq.get(list) !== seq) {
       return { added: 0, updated: 0, removed: 0, changed: false };
     }
   }
-  for (const row of exiting) row.remove();
+  for (const row of allRemoved) row.remove();
 
   if (items.length === 0) {
     if (emptyText) {
@@ -473,7 +487,7 @@ async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<
     } else {
       list.replaceChildren();
     }
-    return { added: 0, updated: 0, removed: exiting.length, changed: exiting.length > 0 };
+    return { added: 0, updated: 0, removed: allRemoved.length, changed: allRemoved.length > 0 };
   }
 
   for (const emptyEl of list.querySelectorAll(":scope > li[data-empty='1']")) {
@@ -517,7 +531,18 @@ async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<
     anchorIndex += 1;
   }
 
-  return { added, updated, removed: exiting.length, changed: added + updated + exiting.length > 0 };
+  // Final invariant sweep: no removed or stale closing row may survive in the DOM
+  for (const child of [...list.children]) {
+    if (
+      child instanceof HTMLLIElement &&
+      child.dataset["liveKey"] &&
+      (!nextKeys.has(child.dataset["liveKey"]) || child.dataset["closing"] === "1")
+    ) {
+      child.remove();
+    }
+  }
+
+  return { added, updated, removed: allRemoved.length, changed: added + updated + allRemoved.length > 0 };
 }
 
 function createTodoRow(item: string): HTMLLIElement {
@@ -530,7 +555,21 @@ function createTodoRow(item: string): HTMLLIElement {
 
   const body = document.createElement("div");
   body.className = "todo-text";
-  body.appendChild(renderRichInline(item));
+  const lines = item.split("\n");
+  const mainLine = lines[0] ?? "";
+  body.appendChild(renderRichInline(mainLine));
+
+  const subLines = lines.slice(1).filter((line) => line.length > 0);
+  if (subLines.length > 0) {
+    const subList = document.createElement("ul");
+    subList.className = "todo-sublist";
+    for (const sub of subLines) {
+      const subLi = document.createElement("li");
+      subLi.appendChild(renderRichInline(sub.startsWith("- ") ? sub.slice(2) : sub));
+      subList.appendChild(subLi);
+    }
+    body.appendChild(subList);
+  }
 
   li.append(dot, body);
   return li;
@@ -589,22 +628,31 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
     (child): child is HTMLElement =>
       child instanceof HTMLElement && Boolean(child.dataset["sectionKey"]),
   );
-  const exitingCards = existingCards.filter(
-    (card) => !nextSectionTitles.has(card.dataset["sectionKey"] ?? "") && card.dataset["closing"] !== "1",
+  for (const card of existingCards) {
+    const sectionKey = card.dataset["sectionKey"] ?? "";
+    if (card.dataset["closing"] === "1" && nextSectionTitles.has(sectionKey)) {
+      delete card.dataset["closing"];
+      card.classList.remove("live-exit", "live-exit-done");
+    }
+  }
+  const allRemovedCards = existingCards.filter(
+    (card) => !nextSectionTitles.has(card.dataset["sectionKey"] ?? ""),
   );
+  const newlyExitingCards = allRemovedCards.filter((card) => card.dataset["closing"] !== "1");
 
   let anySectionChanged = false;
-  if (exitingCards.length > 0 && isLiveUpdate) {
-    for (const card of exitingCards) {
+  if (allRemovedCards.length > 0 && isLiveUpdate) {
+    for (const card of newlyExitingCards) {
       card.dataset["closing"] = "1";
       card.classList.remove("live-new", "live-flash");
       card.classList.add(movedToDone ? "live-exit-done" : "live-exit");
     }
-    await waitForExitAnimations(exitingCards);
+    if (newlyExitingCards.length > 0) void todosSections.offsetHeight;
+    await waitForExitAnimations(allRemovedCards);
     if (seq !== todoRenderSeq) return false;
     anySectionChanged = true;
   }
-  for (const card of exitingCards) card.remove();
+  for (const card of allRemovedCards) card.remove();
 
   if (visibleSections.length === 0) {
     const existingEmpty = todosSections.querySelector(":scope > .empty-box");
@@ -651,14 +699,20 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
 
       const ul = card.querySelector<HTMLUListElement>("ul.item-list");
       if (ul) {
+        const seenHeads = new Map<string, number>();
         listJobs.push(
           reconcileKeyedList({
             list: ul,
-            items: section.items.map((item) => ({
-              key: `${section.title}\0${item}`,
-              hash: item,
-              data: item,
-            })),
+            items: section.items.map((item) => {
+              const head = item.split("\n")[0] ?? item;
+              const dupIdx = seenHeads.get(head) ?? 0;
+              seenHeads.set(head, dupIdx + 1);
+              return {
+                key: dupIdx === 0 ? `${section.title}\0${head}` : `${section.title}\0${head}\0${dupIdx}`,
+                hash: item,
+                data: item,
+              };
+            }),
             isLiveUpdate: isLiveUpdate && !isNewCard,
             createRow: createTodoRow,
             exitClass: () => (movedToDone ? "live-exit-done" : "live-exit"),
@@ -669,6 +723,17 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
     const results = await Promise.all(listJobs);
     if (seq !== todoRenderSeq) return false;
     if (results.some((res) => res.changed)) anySectionChanged = true;
+
+    // Final invariant sweep for section cards
+    for (const child of [...todosSections.children]) {
+      if (
+        child instanceof HTMLElement &&
+        child.dataset["sectionKey"] &&
+        (!nextSectionTitles.has(child.dataset["sectionKey"]) || child.dataset["closing"] === "1")
+      ) {
+        child.remove();
+      }
+    }
   }
 
   let doneChanged = false;

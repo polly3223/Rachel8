@@ -29,11 +29,13 @@ export function parseTodosMarkdown(md: string): TodoData {
   const recentDone: string[] = [];
   let current: TodoSection | null = null;
   let inDone = false;
+  let canAttachSubItem = false;
 
   for (const line of md.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.startsWith("Last updated:")) {
       lastUpdated = trimmed.slice("Last updated:".length).trim();
+      canAttachSubItem = false;
       continue;
     }
     if (trimmed.startsWith("## ")) {
@@ -46,12 +48,25 @@ export function parseTodosMarkdown(md: string): TodoData {
         current = { title: heading, items: [] };
         sections.push(current);
       }
+      canAttachSubItem = false;
       continue;
     }
-    if (!inDone && current && trimmed.startsWith("- [ ] ")) {
+    const isIndented = /^[ \t]+/.test(line);
+    if (!inDone && current && !isIndented && trimmed.startsWith("- [ ] ")) {
       current.items.push(trimmed.slice(6).trim());
+      canAttachSubItem = true;
+    } else if (!inDone && current && canAttachSubItem && isIndented && trimmed.startsWith("- ")) {
+      const rawSub = trimmed.slice(2).trim();
+      if (/^\[[xX→]\]\s/.test(rawSub)) continue;
+      const subText = rawSub.startsWith("[ ] ") ? rawSub.slice(4).trim() : rawSub;
+      if (subText && current.items.length > 0) {
+        current.items[current.items.length - 1] += `\n- ${subText}`;
+      }
     } else if (inDone && (trimmed.startsWith("- [x] ") || trimmed.startsWith("- [→] "))) {
       if (recentDone.length < 15) recentDone.push(trimmed.slice(6).trim());
+      canAttachSubItem = false;
+    } else {
+      canAttachSubItem = false;
     }
   }
 
