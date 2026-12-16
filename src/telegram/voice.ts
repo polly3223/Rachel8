@@ -8,7 +8,9 @@ export const DEFAULT_ELEVENLABS_VOICE_ID = "cgSgspJ2msm6clMCkdW9";
 export const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4";
 export const DEFAULT_ELEVENLABS_SPEED = 1.12;
 export const ELEVENLABS_OUTPUT_FORMAT = "opus_48000_64";
-export const MAX_SPEAK_CHARS = 5000;
+export const ELEVENLABS_CHUNK_CHARS = 2_400;
+export const ELEVENLABS_TIMEOUT_MS = 180_000;
+export const MAX_SPEAK_CHARS = 15_000;
 
 const ITALIAN_HINT = /\b(il|la|le|gli|del|della|per|che|con|non|sono|nel|sul|alla|dei|degli)\b/i;
 
@@ -93,45 +95,86 @@ export async function resolveAmbientPath(
   return (await Bun.file(candidate).exists()) ? candidate : null;
 }
 
+export function splitSpeechChunks(text: string, maxChars = ELEVENLABS_CHUNK_CHARS): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+  const chunks: string[] = [];
+  let rest = clean;
+  while (rest.length > maxChars) {
+    const slice = rest.slice(0, maxChars);
+    const minBreak = Math.floor(maxChars * 0.45);
+    const para = slice.lastIndexOf("\n\n");
+    const sentence = Math.max(
+      slice.lastIndexOf(". "),
+      slice.lastIndexOf("! "),
+      slice.lastIndexOf("? "),
+      slice.lastIndexOf("\n"),
+    );
+    const space = slice.lastIndexOf(" ");
+    let cut = maxChars;
+    if (para >= minBreak) cut = para + 2;
+    else if (sentence >= minBreak) cut = sentence + 1;
+    else if (space >= minBreak) cut = space + 1;
+    const head = rest.slice(0, cut).trim();
+    if (head) chunks.push(head);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+export async function renderVoiceTrack(
+  chunkPaths: string[],
+  ambientPath: string | null,
+  outputPath: string,
+): Promise<boolean> {
+  if (chunkPaths.length === 0) return false;
+  const args = ["ffmpeg", "-y", "-v", "error"];
+  for (const path of chunkPaths) args.push("-i", path);
+  const filters: string[] = [];
+  let voiceLabel = "0:a";
+  if (chunkPaths.length > 1) {
+    const inputs = chunkPaths.map((_, i) => `[${i}:a]`).join("");
+    filters.push(`${inputs}concat=n=${chunkPaths.length}:v=0:a=1[raw]`);
+    voiceLabel = "raw";
+  }
+  let mapLabel = `[${voiceLabel}]`;
+  if (ambientPath) {
+    const offset = (Math.random() * 10).toFixed(2);
+    const ambIdx = chunkPaths.length;
+    args.push("-stream_loop", "-1", "-ss", offset, "-i", ambientPath);
+    filters.push(
+      `[${ambIdx}:a]highpass=f=90,lowpass=f=4500,volume=+18.0dB,afade=t=in:d=0.15[amb]`,
+      `[${voiceLabel}]adelay=180|180,apad=pad_dur=0.25[v]`,
+      `[v][amb]amix=inputs=2:duration=first:normalize=0[out]`,
+    );
+    mapLabel = "[out]";
+  }
+  if (filters.length > 0) args.push("-filter_complex", filters.join(";"));
+  args.push(
+    "-map",
+    filters.length > 0 ? mapLabel : "0:a",
+    "-c:a",
+    "libopus",
+    "-b:a",
+    "64k",
+    "-ar",
+    "48000",
+    "-ac",
+    "1",
+    outputPath,
+  );
+  const proc = Bun.spawn(args, { stdout: "ignore", stderr: "ignore" });
+  return (await proc.exited) === 0 && (await Bun.file(outputPath).exists());
+}
+
 export async function mixAmbientAudio(
   rawVoicePath: string,
   ambientPath: string,
   outputPath: string,
 ): Promise<boolean> {
-  const offset = (Math.random() * 10).toFixed(2);
-  const proc = Bun.spawn(
-    [
-      "ffmpeg",
-      "-y",
-      "-v",
-      "error",
-      "-i",
-      rawVoicePath,
-      "-stream_loop",
-      "-1",
-      "-ss",
-      offset,
-      "-i",
-      ambientPath,
-      "-filter_complex",
-      "[1:a]highpass=f=90,lowpass=f=4500,volume=+18.0dB,afade=t=in:d=0.15[amb];" +
-        "[0:a]adelay=180|180,apad=pad_dur=0.25[v];" +
-        "[v][amb]amix=inputs=2:duration=first:normalize=0[out]",
-      "-map",
-      "[out]",
-      "-c:a",
-      "libopus",
-      "-b:a",
-      "64k",
-      "-ar",
-      "48000",
-      "-ac",
-      "1",
-      outputPath,
-    ],
-    { stdout: "ignore", stderr: "ignore" },
-  );
-  return (await proc.exited) === 0 && (await Bun.file(outputPath).exists());
+  return renderVoiceTrack([rawVoicePath], ambientPath, outputPath);
 }
 
 export interface SynthesizeOptions {
@@ -139,6 +182,9 @@ export interface SynthesizeOptions {
   modelId?: string;
   speed?: number;
   pronunciationLocators?: PronunciationDictionaryLocator[];
+  previousRequestIds?: string[];
+  chunkChars?: number;
+  timeoutMs?: number;
   apiKey?: string;
   sharedDir?: string;
   fetchImpl?: typeof fetch;
@@ -146,6 +192,16 @@ export interface SynthesizeOptions {
 
 export interface SynthesizedSpeech {
   audio: Uint8Array;
+  requestId: string | null;
+  voiceId: string;
+  modelId: string;
+  speed: number;
+  characters: number;
+  creditsUsed: number | null;
+}
+
+export interface SynthesizedSpeechChunks {
+  chunks: Uint8Array[];
   voiceId: string;
   modelId: string;
   speed: number;
@@ -174,6 +230,8 @@ export async function synthesizeSpeech(
 
   const payload: Record<string, unknown> = { text, model_id: modelId, voice_settings: { speed } };
   if (locators.length > 0) payload["pronunciation_dictionary_locators"] = locators;
+  const prevIds = (options.previousRequestIds ?? []).filter(Boolean).slice(-3);
+  if (prevIds.length > 0 && modelId !== "eleven_v3") payload["previous_request_ids"] = prevIds;
 
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${ELEVENLABS_OUTPUT_FORMAT}`;
   const response = await fetcher(url, {
@@ -185,7 +243,7 @@ export async function synthesizeSpeech(
     },
     body: JSON.stringify(payload),
     redirect: "error",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(options.timeoutMs ?? ELEVENLABS_TIMEOUT_MS),
   });
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).slice(0, 200);
@@ -196,14 +254,55 @@ export async function synthesizeSpeech(
   const costHeader = response.headers.get("character-cost");
   const parsedCost = costHeader !== null ? Number(costHeader) : Number.NaN;
   const creditsUsed = Number.isFinite(parsedCost) ? parsedCost : null;
-  return { audio, voiceId, modelId, speed, characters: text.length, creditsUsed };
+  const requestId = response.headers.get("request-id")?.trim() || null;
+  return { audio, requestId, voiceId, modelId, speed, characters: text.length, creditsUsed };
+}
+
+export async function synthesizeSpeechChunks(
+  rawText: string,
+  options: SynthesizeOptions = {},
+): Promise<SynthesizedSpeechChunks> {
+  const text = normalizeSpeechText(rawText);
+  if (!text) throw new Error("Speech text cannot be empty");
+  if (text.length > MAX_SPEAK_CHARS) {
+    throw new Error(`Speech text exceeds ${MAX_SPEAK_CHARS} characters (${text.length})`);
+  }
+  const parts = splitSpeechChunks(text, options.chunkChars ?? ELEVENLABS_CHUNK_CHARS);
+  const chunks: Uint8Array[] = [];
+  const requestIds: string[] = [];
+  let totalCredits = 0;
+  let hasCredits = false;
+  let meta: Pick<SynthesizedSpeech, "voiceId" | "modelId" | "speed"> | null = null;
+
+  for (const part of parts) {
+    const res = await synthesizeSpeech(part, {
+      ...options,
+      previousRequestIds: requestIds.slice(-3),
+    });
+    chunks.push(res.audio);
+    if (res.requestId) requestIds.push(res.requestId);
+    if (res.creditsUsed !== null) {
+      totalCredits += res.creditsUsed;
+      hasCredits = true;
+    }
+    meta ??= { voiceId: res.voiceId, modelId: res.modelId, speed: res.speed };
+  }
+
+  return {
+    chunks,
+    voiceId: meta!.voiceId,
+    modelId: meta!.modelId,
+    speed: meta!.speed,
+    characters: text.length,
+    creditsUsed: hasCredits ? totalCredits : null,
+  };
 }
 
 export async function speakToOwner(
   text: string,
   options: { caption?: string; voiceId?: string; modelId?: string; speed?: number } = {},
 ) {
-  const result = await synthesizeSpeech(text, {
+  const result = await synthesizeSpeechChunks(text, {
     voiceId: options.voiceId,
     modelId: options.modelId,
     speed: options.speed,
@@ -211,22 +310,35 @@ export async function speakToOwner(
   const dir = join(env.SHARED_FOLDER_PATH, "telegram-files");
   await mkdir(dir, { recursive: true });
   const id = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
-  const rawPath = join(dir, `voice-${id}-raw.ogg`);
   const finalPath = join(dir, `voice-${id}.ogg`);
   const ambientPath = await resolveAmbientPath();
+  const tempPaths: string[] = [];
   let deliveredPath = finalPath;
   let ambientMixed = false;
 
-  if (ambientPath) {
-    await Bun.write(rawPath, result.audio);
-    ambientMixed = await mixAmbientAudio(rawPath, ambientPath, finalPath).catch(() => false);
-    if (ambientMixed) {
-      await unlink(rawPath).catch(() => {});
+  try {
+    if (result.chunks.length === 1 && !ambientPath) {
+      await Bun.write(finalPath, result.chunks[0]!);
     } else {
-      deliveredPath = rawPath;
+      for (let i = 0; i < result.chunks.length; i++) {
+        const chunkPath = join(dir, `voice-${id}-chunk-${i}.ogg`);
+        await Bun.write(chunkPath, result.chunks[i]!);
+        tempPaths.push(chunkPath);
+      }
+      if (ambientPath) {
+        ambientMixed = await renderVoiceTrack(tempPaths, ambientPath, finalPath).catch(() => false);
+      }
+      if (!ambientMixed) {
+        if (tempPaths.length === 1) {
+          deliveredPath = tempPaths.pop()!;
+        } else {
+          const joined = await renderVoiceTrack(tempPaths, null, finalPath).catch(() => false);
+          if (!joined) throw new Error("Failed to concatenate synthesized voice chunks with ffmpeg");
+        }
+      }
     }
-  } else {
-    await Bun.write(finalPath, result.audio);
+  } finally {
+    await Promise.all(tempPaths.map((p) => unlink(p).catch(() => {})));
   }
 
   const messageId = await sendArtifact(env.OWNER_TELEGRAM_USER_ID, deliveredPath, options.caption);
@@ -237,6 +349,7 @@ export async function speakToOwner(
     modelId: result.modelId,
     speed: result.speed,
     ambientMixed,
+    chunks: result.chunks.length,
     characters: result.characters,
     creditsUsed: result.creditsUsed,
   };

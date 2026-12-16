@@ -12,9 +12,12 @@ import {
   loadElevenLabsKey,
   loadPronunciationLocators,
   normalizeSpeechText,
+  renderVoiceTrack,
   resolveAmbientPath,
   resolveSpeed,
+  splitSpeechChunks,
   synthesizeSpeech,
+  synthesizeSpeechChunks,
 } from "./voice.ts";
 
 describe("fileMethod voice routing", () => {
@@ -196,6 +199,86 @@ describe("synthesizeSpeech", () => {
       const msg = String(err);
       expect(msg).toContain("HTTP 402");
       expect(msg).not.toContain(secret);
+    }
+  });
+
+  test("splits long text cleanly at sentence/paragraph boundaries and stitches up to 3 request IDs", async () => {
+    const text = "Prima frase lunga abbastanza. Seconda frase chiara! Terza frase breve? Quarta frase finale.";
+    const parts = splitSpeechChunks(text, 40);
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts.every((p) => p.length <= 40)).toBe(true);
+    expect(parts.join(" ")).toBe(text);
+
+    const bodies: Array<Record<string, unknown>> = [];
+    const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
+    let n = 0;
+    const mockFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      n += 1;
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(fakeOgg, {
+        status: 200,
+        headers: { "character-cost": "10", "request-id": `req_${n}` },
+      });
+    }) as typeof fetch;
+
+    const multi = await synthesizeSpeechChunks("Uno. Due. Tre. Quattro. Cinque.", {
+      apiKey: "sk_test",
+      pronunciationLocators: [],
+      chunkChars: 10,
+      fetchImpl: mockFetch,
+    });
+    expect(multi.chunks.length).toBe(4);
+    expect(multi.creditsUsed).toBe(40);
+    expect(bodies[0]?.["previous_request_ids"]).toBeUndefined();
+    expect(bodies[1]?.["previous_request_ids"]).toEqual(["req_1"]);
+    expect(bodies[2]?.["previous_request_ids"]).toEqual(["req_1", "req_2"]);
+    expect(bodies[3]?.["previous_request_ids"]).toEqual(["req_1", "req_2", "req_3"]);
+
+    // Verify eleven_v3 omits previous_request_ids
+    const v3Bodies: Array<Record<string, unknown>> = [];
+    await synthesizeSpeechChunks("Uno. Due. Tre.", {
+      apiKey: "sk_test",
+      modelId: "eleven_v3",
+      pronunciationLocators: [],
+      chunkChars: 8,
+      fetchImpl: (async (_u: string | URL | Request, init?: RequestInit) => {
+        v3Bodies.push(JSON.parse(String(init?.body)));
+        return new Response(fakeOgg, { status: 200, headers: { "request-id": "req_v3" } });
+      }) as typeof fetch,
+    });
+    expect(v3Bodies.length).toBeGreaterThan(1);
+    expect(v3Bodies.every((b) => b["previous_request_ids"] === undefined)).toBe(true);
+  });
+
+  test("concatenates multiple Opus chunks with ffmpeg into a single playable OGG", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rachel-concat-"));
+    try {
+      const c1 = join(dir, "c1.ogg");
+      const c2 = join(dir, "c2.ogg");
+      const out = join(dir, "joined.ogg");
+      const makeTone = async (path: string, freq: number) => {
+        const proc = Bun.spawn(
+          [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", `sine=frequency=${freq}:duration=0.4`,
+            "-c:a", "libopus", "-b:a", "64k", "-ar", "48000", "-ac", "1", path,
+          ],
+          { stdout: "ignore", stderr: "ignore" },
+        );
+        expect(await proc.exited).toBe(0);
+      };
+      await makeTone(c1, 440);
+      await makeTone(c2, 660);
+      expect(await renderVoiceTrack([c1, c2], null, out)).toBe(true);
+      const probe = Bun.spawn(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out],
+        { stdout: "pipe", stderr: "ignore" },
+      );
+      const dur = Number((await new Response(probe.stdout).text()).trim());
+      expect(dur).toBeGreaterThan(0.7);
+      expect(dur).toBeLessThan(1.2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
