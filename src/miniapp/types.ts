@@ -48,10 +48,29 @@ export interface ConnectorSummary {
   detail: string;
 }
 
+export interface VoiceQuotaSummary {
+  tier: string;
+  status: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  percentUsed: number;
+  nextResetAt: number | null;
+  canExtend: boolean;
+}
+
+export interface VoiceStatus {
+  provider: "elevenlabs";
+  model: string;
+  quota: VoiceQuotaSummary | null;
+  fetchedAt: number | null;
+}
+
 export interface HubStatus {
   provider: string;
   model: string;
   effort: string;
+  voice: VoiceStatus;
   activeRuns: RunSummary[];
   recentRuns: RunSummary[];
   workers: WorkerSummary[];

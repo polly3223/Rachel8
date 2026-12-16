@@ -158,6 +158,7 @@ describe("createMiniAppServer", () => {
     manageWorker(store, chief.id, { action: "start", name: "live-worker", prompt: "Active task", maxTurns: 2 });
     store.claim("task");
 
+    let mockVoiceUsed = 42_000;
     const server = await createMiniAppServer({
       port: 0,
       botToken: TEST_BOT_TOKEN,
@@ -169,6 +170,17 @@ describe("createMiniAppServer", () => {
       model: "gemini-4-neon",
       pollIntervalMs: 150,
       heartbeatIntervalMs: 5_000,
+      readVoiceQuota: async () => ({
+        tier: "creator",
+        status: "active",
+        used: mockVoiceUsed,
+        limit: 200_000,
+        remaining: 200_000 - mockVoiceUsed,
+        percentUsed: Math.round((mockVoiceUsed / 200_000) * 1000) / 10,
+        nextResetAt: 1_798_624_858_000,
+        canExtend: false,
+        fetchedAt: Date.now(),
+      }),
     });
     handles.push(server);
 
@@ -188,12 +200,14 @@ describe("createMiniAppServer", () => {
     const htmlText = await htmlRes.text();
     expect(htmlText).toContain("user-scalable=no");
     expect(htmlText).toContain("maximum-scale=1");
+    expect(htmlText).toContain("voice-progress");
     expect(cssRes.status).toBe(200);
     const cssText = await cssRes.text();
     expect(cssText).toContain("touch-action: pan-y");
     expect(cssText).toContain("interpolate-size: allow-keywords");
     expect(cssText).toContain("#panel-todos .todo-text");
     expect(cssText).toContain("user-select: text");
+    expect(cssText).toContain(".quota-bar");
     expect(jsRes.status).toBe(200);
     const jsText = await jsRes.text();
     expect(jsText).toContain("/api/events");
@@ -202,6 +216,7 @@ describe("createMiniAppServer", () => {
     expect(jsText).toContain("pageshow");
     expect(jsText).toContain("liveKey");
     expect(jsText).toContain("todo-sublist");
+    expect(jsText).toContain("voice-progress");
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
     expect((await fetch(`${base}/api/events`)).status).toBe(401);
@@ -224,6 +239,10 @@ describe("createMiniAppServer", () => {
     expect(snapshot.todos.openCount).toBe(1);
     expect(snapshot.status.effort).toBe("xhigh");
     expect(snapshot.status.provider).toBe("antigravity");
+    expect(snapshot.status.voice.provider).toBe("elevenlabs");
+    expect(snapshot.status.voice.model).toBe("eleven_v4_turbo");
+    expect(snapshot.status.voice.quota?.used).toBe(42_000);
+    expect(snapshot.status.voice.quota?.remaining).toBe(158_000);
     expect(snapshot.status.tasks.map((task) => task.name)).toEqual(["morning-check"]);
     expect(snapshot.status.workers.map((worker) => worker.name)).toEqual(["live-worker"]);
     expect(snapshot.status.connectors.find((item) => item.name === "fluso")?.state).toBe("connected");
@@ -278,6 +297,11 @@ describe("createMiniAppServer", () => {
     const secondEvent = await nextHubEvent();
     expect(secondEvent.todos.openCount).toBe(2);
     expect(secondEvent.todos.sections[0]?.items).toContain("Live pushed item");
+
+    mockVoiceUsed = 55_000;
+    const thirdEvent = await nextHubEvent();
+    expect(thirdEvent.status.voice.quota?.used).toBe(55_000);
+    expect(thirdEvent.status.voice.quota?.remaining).toBe(145_000);
 
     abort.abort();
     await reader.cancel().catch(() => {});

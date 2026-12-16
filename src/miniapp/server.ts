@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import type { AIProvider } from "../ai/provider.ts";
 import { logger } from "../lib/logger.ts";
 import type { WorkStore } from "../lib/work-store.ts";
+import type { ElevenLabsQuota } from "../telegram/voice.ts";
 import { verifyTelegramInitData } from "./auth.ts";
 import { getHubSnapshot } from "./data.ts";
 import type { HubSnapshot } from "./types.ts";
@@ -47,6 +48,7 @@ export interface MiniAppServerOptions {
   defaultEffort?: string;
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
+  readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
 }
 
 export interface MiniAppServerHandle {
@@ -117,6 +119,7 @@ export async function createMiniAppServer(
       provider: options.provider,
       model: options.model,
       defaultEffort: options.defaultEffort,
+      readVoiceQuota: options.readVoiceQuota,
     });
 
   function removeClient(controller: ReadableStreamDefaultController<Uint8Array>): void {

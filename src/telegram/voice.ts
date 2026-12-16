@@ -5,11 +5,13 @@ import { env } from "../config/env.ts";
 import { sendArtifact } from "./delivery.ts";
 
 export const DEFAULT_ELEVENLABS_VOICE_ID = "cgSgspJ2msm6clMCkdW9";
-export const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4";
+export const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4_turbo";
 export const DEFAULT_ELEVENLABS_SPEED = 1.12;
 export const ELEVENLABS_OUTPUT_FORMAT = "opus_48000_64";
 export const ELEVENLABS_CHUNK_CHARS = 2_400;
 export const ELEVENLABS_TIMEOUT_MS = 180_000;
+export const ELEVENLABS_QUOTA_TTL_MS = 60_000;
+export const ELEVENLABS_QUOTA_TIMEOUT_MS = 5_000;
 export const MAX_SPEAK_CHARS = 15_000;
 
 const ITALIAN_HINT = /\b(il|la|le|gli|del|della|per|che|con|non|sono|nel|sul|alla|dei|degli)\b/i;
@@ -33,6 +35,14 @@ export function normalizeSpeechText(rawText: string): string {
 }
 
 const vaultSchema = z.object({ api_key: z.string().min(1) });
+const subscriptionSchema = z.object({
+  tier: z.string().min(1).default("unknown"),
+  status: z.string().min(1).default("unknown"),
+  character_count: z.number().int().nonnegative(),
+  character_limit: z.number().int().nonnegative(),
+  next_character_count_reset_unix: z.number().int().positive().nullable().optional(),
+  can_extend_character_limit: z.boolean().optional(),
+});
 const locatorSchema = z.object({
   pronunciation_dictionary_id: z.string().min(1),
   version_id: z.string().min(1),
@@ -40,6 +50,25 @@ const locatorSchema = z.object({
 const locatorFileSchema = z.union([locatorSchema, z.array(locatorSchema).max(3)]);
 
 export type PronunciationDictionaryLocator = z.infer<typeof locatorSchema>;
+
+export interface ElevenLabsQuota {
+  tier: string;
+  status: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  percentUsed: number;
+  nextResetAt: number | null;
+  canExtend: boolean;
+  fetchedAt: number;
+}
+
+export function resolveElevenLabsModelId(
+  explicit?: string,
+  envModel = Bun.env["ELEVENLABS_MODEL_ID"],
+): string {
+  return explicit?.trim() || envModel?.trim() || DEFAULT_ELEVENLABS_MODEL_ID;
+}
 
 export async function loadPronunciationLocators(
   sharedDir = env.SHARED_FOLDER_PATH,
@@ -72,6 +101,114 @@ export async function loadElevenLabsKey(
   throw new Error(
     "ElevenLabs API key not configured (set ELEVENLABS_API_KEY or vault/elevenlabs.json)",
   );
+}
+
+export interface FetchQuotaOptions {
+  apiKey?: string;
+  sharedDir?: string;
+  envKey?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+}
+
+export async function fetchElevenLabsQuota(
+  options: FetchQuotaOptions = {},
+): Promise<ElevenLabsQuota> {
+  const apiKey =
+    options.apiKey?.trim() || (await loadElevenLabsKey(options.sharedDir, options.envKey));
+  const fetcher = options.fetchImpl ?? fetch;
+  const now = options.now ?? Date.now;
+  const response = await fetcher("https://api.elevenlabs.io/v1/user/subscription", {
+    method: "GET",
+    headers: { "xi-api-key": apiKey, Accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(options.timeoutMs ?? ELEVENLABS_QUOTA_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 160);
+    throw new Error(
+      `ElevenLabs subscription check failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`,
+    );
+  }
+  const parsed = subscriptionSchema.safeParse(await response.json());
+  if (!parsed.success) {
+    throw new Error("Invalid ElevenLabs subscription response payload");
+  }
+  const used = parsed.data.character_count;
+  const limit = parsed.data.character_limit;
+  const remaining = Math.max(0, limit - used);
+  const percentUsed = limit > 0 ? Math.min(100, Math.round((used / limit) * 1000) / 10) : 0;
+  const resetUnix = parsed.data.next_character_count_reset_unix;
+  return {
+    tier: parsed.data.tier,
+    status: parsed.data.status,
+    used,
+    limit,
+    remaining,
+    percentUsed,
+    nextResetAt: resetUnix ? resetUnix * 1000 : null,
+    canExtend: Boolean(parsed.data.can_extend_character_limit),
+    fetchedAt: now(),
+  };
+}
+
+interface QuotaCacheEntry {
+  value: ElevenLabsQuota | null;
+  expiresAt: number;
+  inflight: Promise<ElevenLabsQuota | null> | null;
+}
+
+const quotaCache = new Map<string, QuotaCacheEntry>();
+
+export function invalidateElevenLabsQuotaCache(sharedDir?: string): void {
+  if (sharedDir) quotaCache.delete(sharedDir);
+  else quotaCache.clear();
+}
+
+export interface CachedQuotaOptions extends FetchQuotaOptions {
+  ttlMs?: number;
+}
+
+export async function getCachedElevenLabsQuota(
+  options: CachedQuotaOptions = {},
+): Promise<ElevenLabsQuota | null> {
+  const sharedDir = options.sharedDir ?? env.SHARED_FOLDER_PATH;
+  const now = options.now ?? Date.now;
+  const ttlMs = options.ttlMs ?? ELEVENLABS_QUOTA_TTL_MS;
+  const current = now();
+  const cached = quotaCache.get(sharedDir);
+  if (cached && current < cached.expiresAt) return cached.value;
+  if (cached?.inflight) return cached.inflight;
+
+  let apiKey: string;
+  try {
+    apiKey = options.apiKey?.trim() || (await loadElevenLabsKey(sharedDir, options.envKey));
+  } catch {
+    return null;
+  }
+
+  const inflight = fetchElevenLabsQuota({ ...options, apiKey, sharedDir, now })
+    .then((quota) => {
+      quotaCache.set(sharedDir, { value: quota, expiresAt: now() + ttlMs, inflight: null });
+      return quota;
+    })
+    .catch(() => {
+      const stale = quotaCache.get(sharedDir)?.value ?? null;
+      quotaCache.set(sharedDir, {
+        value: stale,
+        expiresAt: now() + Math.min(ttlMs, 30_000),
+        inflight: null,
+      });
+      return stale;
+    });
+
+  quotaCache.set(sharedDir, {
+    value: cached?.value ?? null,
+    expiresAt: cached?.expiresAt ?? 0,
+    inflight,
+  });
+  return inflight;
 }
 
 export function resolveSpeed(
@@ -221,8 +358,7 @@ export async function synthesizeSpeech(
   const apiKey = options.apiKey?.trim() || (await loadElevenLabsKey(options.sharedDir));
   const voiceId =
     options.voiceId?.trim() || Bun.env["ELEVENLABS_VOICE_ID"]?.trim() || DEFAULT_ELEVENLABS_VOICE_ID;
-  const modelId =
-    options.modelId?.trim() || Bun.env["ELEVENLABS_MODEL_ID"]?.trim() || DEFAULT_ELEVENLABS_MODEL_ID;
+  const modelId = resolveElevenLabsModelId(options.modelId);
   const speed = resolveSpeed(options.speed);
   const locators =
     options.pronunciationLocators ?? (await loadPronunciationLocators(options.sharedDir));
@@ -342,6 +478,7 @@ export async function speakToOwner(
   }
 
   const messageId = await sendArtifact(env.OWNER_TELEGRAM_USER_ID, deliveredPath, options.caption);
+  invalidateElevenLabsQuotaCache(env.SHARED_FOLDER_PATH);
   return {
     messageId,
     path: deliveredPath,

@@ -437,6 +437,97 @@ body {
   white-space: nowrap;
 }
 
+.voice-body {
+  padding: 12px 14px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.voice-remaining {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.voice-num {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-unit {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.voice-ratio {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-bar {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: 8px;
+  border: 0 solid;
+  overflow: clip;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-fill: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  background: color-mix(in srgb, var(--muted) 18%, transparent);
+}
+
+.quota-bar.warn {
+  --progress-bar-fill: var(--warn);
+}
+
+.quota-bar.err {
+  --progress-bar-fill: var(--err);
+}
+
+.quota-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.quota-bar::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s ease;
+}
+
+.quota-bar::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quota-bar::-webkit-progress-value {
+    transition: none;
+  }
+
+  .quota-bar::-moz-progress-bar {
+    transition: none;
+  }
+}
+
+.voice-grid {
+  border-top: 1px solid var(--line);
+}
+
 .status-row {
   display: flex;
   align-items: flex-start;

@@ -9,11 +9,15 @@ import {
   DEFAULT_ELEVENLABS_VOICE_ID,
   ELEVENLABS_OUTPUT_FORMAT,
   MAX_SPEAK_CHARS,
+  fetchElevenLabsQuota,
+  getCachedElevenLabsQuota,
+  invalidateElevenLabsQuotaCache,
   loadElevenLabsKey,
   loadPronunciationLocators,
   normalizeSpeechText,
   renderVoiceTrack,
   resolveAmbientPath,
+  resolveElevenLabsModelId,
   resolveSpeed,
   splitSpeechChunks,
   synthesizeSpeech,
@@ -114,7 +118,11 @@ describe("speed and ambient resolution", () => {
 });
 
 describe("synthesizeSpeech", () => {
-  test("calls ElevenLabs TTS with eleven_v4, opus_48000_64, speed 1.12, and parses character-cost", async () => {
+  test("calls ElevenLabs TTS with eleven_v4_turbo, opus_48000_64, speed 1.12, and parses character-cost", async () => {
+    expect(DEFAULT_ELEVENLABS_MODEL_ID).toBe("eleven_v4_turbo");
+    expect(resolveElevenLabsModelId(undefined, undefined)).toBe("eleven_v4_turbo");
+    expect(resolveElevenLabsModelId(undefined, "eleven_v4")).toBe("eleven_v4");
+    expect(resolveElevenLabsModelId("eleven_v3", "eleven_v4")).toBe("eleven_v3");
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -278,6 +286,138 @@ describe("synthesizeSpeech", () => {
       expect(dur).toBeGreaterThan(0.7);
       expect(dur).toBeLessThan(1.2);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ElevenLabs quota", () => {
+  test("fetches subscription credits cleanly without leaking api key on error", async () => {
+    const calls: Array<{ url: string; headers: RequestInit["headers"] }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), headers: init?.headers });
+      return Response.json({
+        tier: "creator",
+        status: "active",
+        character_count: 120_776,
+        character_limit: 231_026,
+        next_character_count_reset_unix: 1_798_624_858,
+        can_extend_character_limit: false,
+      });
+    }) as typeof fetch;
+
+    const quota = await fetchElevenLabsQuota({
+      apiKey: "sk_quota_secret",
+      fetchImpl: mockFetch,
+      now: () => 1_700_000_000_000,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.elevenlabs.io/v1/user/subscription");
+    expect(quota).toEqual({
+      tier: "creator",
+      status: "active",
+      used: 120_776,
+      limit: 231_026,
+      remaining: 110_250,
+      percentUsed: 52.3,
+      nextResetAt: 1_798_624_858_000,
+      canExtend: false,
+      fetchedAt: 1_700_000_000_000,
+    });
+    expect(JSON.stringify(quota)).not.toContain("sk_quota_secret");
+
+    const secret = "sk_secret_err_999";
+    await expect(
+      fetchElevenLabsQuota({
+        apiKey: secret,
+        fetchImpl: (async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow("HTTP 401");
+  });
+
+  test("caches quota by sharedDir, returns null without key, and falls back to stale on transient error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rachel-quota-"));
+    try {
+      invalidateElevenLabsQuotaCache(dir);
+      let networkCalls = 0;
+      const noKey = await getCachedElevenLabsQuota({
+        sharedDir: dir,
+        envKey: "",
+        fetchImpl: (async () => {
+          networkCalls += 1;
+          return Response.json({});
+        }) as unknown as typeof fetch,
+      });
+      expect(noKey).toBeNull();
+      expect(networkCalls).toBe(0);
+
+      mkdirSync(join(dir, "vault"), { recursive: true });
+      await Bun.write(join(dir, "vault", "elevenlabs.json"), JSON.stringify({ api_key: "sk_cached" }));
+
+      let nowMs = 1_000;
+      let shouldFail = false;
+      const mockFetch = (async () => {
+        networkCalls += 1;
+        if (shouldFail) return new Response("down", { status: 503 });
+        return Response.json({
+          tier: "creator",
+          status: "active",
+          character_count: 10_000 * networkCalls,
+          character_limit: 100_000,
+          next_character_count_reset_unix: 1_800_000_000,
+        });
+      }) as unknown as typeof fetch;
+
+      const first = await getCachedElevenLabsQuota({
+        sharedDir: dir,
+        envKey: "",
+        ttlMs: 60_000,
+        fetchImpl: mockFetch,
+        now: () => nowMs,
+      });
+      expect(first?.used).toBe(10_000);
+      expect(first?.remaining).toBe(90_000);
+      expect(networkCalls).toBe(1);
+
+      // Within TTL: served from cache
+      nowMs = 30_000;
+      const second = await getCachedElevenLabsQuota({
+        sharedDir: dir,
+        envKey: "",
+        ttlMs: 60_000,
+        fetchImpl: mockFetch,
+        now: () => nowMs,
+      });
+      expect(second?.used).toBe(10_000);
+      expect(networkCalls).toBe(1);
+
+      // Expired + upstream failure: gracefully returns stale cached value
+      nowMs = 70_000;
+      shouldFail = true;
+      const stale = await getCachedElevenLabsQuota({
+        sharedDir: dir,
+        envKey: "",
+        ttlMs: 60_000,
+        fetchImpl: mockFetch,
+        now: () => nowMs,
+      });
+      expect(stale?.used).toBe(10_000);
+      expect(networkCalls).toBe(2);
+
+      // After invalidation + recovery: fetches fresh value
+      invalidateElevenLabsQuotaCache(dir);
+      shouldFail = false;
+      const refreshed = await getCachedElevenLabsQuota({
+        sharedDir: dir,
+        envKey: "",
+        ttlMs: 60_000,
+        fetchImpl: mockFetch,
+        now: () => nowMs,
+      });
+      expect(refreshed?.used).toBe(30_000);
+      expect(networkCalls).toBe(3);
+    } finally {
+      invalidateElevenLabsQuotaCache(dir);
       rmSync(dir, { recursive: true, force: true });
     }
   });

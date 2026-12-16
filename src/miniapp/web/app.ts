@@ -1,4 +1,11 @@
-import type { ConnectorSummary, HubSnapshot, RunSummary, TaskSummary, WorkerSummary } from "../types.ts";
+import type {
+  ConnectorSummary,
+  HubSnapshot,
+  RunSummary,
+  TaskSummary,
+  VoiceStatus,
+  WorkerSummary,
+} from "../types.ts";
 
 interface TelegramWebApp {
   initData?: string;
@@ -125,6 +132,14 @@ const statusLoading = byId<HTMLDivElement>("status-loading");
 const statusContent = byId<HTMLDivElement>("status-content");
 const effortPill = byId<HTMLSpanElement>("effort-pill");
 const engineGrid = byId<HTMLDivElement>("engine-grid");
+const voiceCard = byId<HTMLElement>("voice-card");
+const voicePill = byId<HTMLSpanElement>("voice-pill");
+const voiceBody = byId<HTMLDivElement>("voice-body");
+const voiceRemainingVal = byId<HTMLSpanElement>("voice-remaining-val");
+const voiceRatio = byId<HTMLSpanElement>("voice-ratio");
+const voiceProgress = byId<HTMLProgressElement>("voice-progress");
+const voiceEmpty = byId<HTMLParagraphElement>("voice-empty");
+const voiceGrid = byId<HTMLDivElement>("voice-grid");
 const activeCount = byId<HTMLSpanElement>("active-count");
 const activeList = byId<HTMLUListElement>("active-list");
 const workersCount = byId<HTMLSpanElement>("workers-count");
@@ -300,6 +315,42 @@ function formatDateTime(timestamp: number, timeZone?: string): string {
   }
 }
 
+function formatResetDate(timestamp: number | null): string {
+  if (!timestamp) return "n/d";
+  try {
+    return new Intl.DateTimeFormat("it-IT", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Europe/Rome",
+    }).format(new Date(timestamp));
+  } catch {
+    return new Date(timestamp).toLocaleDateString("it-IT");
+  }
+}
+
+const numberFormatter = new Intl.NumberFormat("it-IT");
+
+function formatCount(value: number): string {
+  return numberFormatter.format(value);
+}
+
+function formatTierLabel(tier: string): string {
+  if (!tier) return "n/d";
+  return tier
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function quotaTone(percentUsed: number): "" | "warn" | "err" {
+  if (percentUsed >= 95) return "err";
+  if (percentUsed >= 80) return "warn";
+  return "";
+}
+
 function stateBadge(state: string): { label: string; tone: string } {
   switch (state) {
     case "running":
@@ -377,6 +428,8 @@ let lastTodosJson = "";
 let todoRenderSeq = 0;
 let lastEffort = "";
 let lastEngineValues = new Map<string, string>();
+let lastVoiceKey = "";
+let lastVoiceCells = new Map<string, string>();
 let lastActiveJson = "";
 let lastWorkersJson = "";
 let lastTasksJson = "";
@@ -804,6 +857,95 @@ function renderRecentRunItem(run: RunSummary): HTMLLIElement {
   return li;
 }
 
+function syncMetaGrid(
+  grid: HTMLDivElement,
+  cells: Array<{ key: string; label: string; value: string }>,
+  lastValues: Map<string, string>,
+  isLiveUpdate: boolean,
+): boolean {
+  let changed = false;
+  const existingCells = new Map<string, HTMLDivElement>();
+  for (const child of [...grid.children]) {
+    if (child instanceof HTMLDivElement && child.dataset["cellKey"]) {
+      existingCells.set(child.dataset["cellKey"], child);
+    }
+  }
+  for (const cell of cells) {
+    const prevVal = lastValues.get(cell.key);
+    let box = existingCells.get(cell.key);
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "meta-cell";
+      box.dataset["cellKey"] = cell.key;
+      const lbl = document.createElement("span");
+      lbl.className = "meta-label";
+      lbl.textContent = cell.label;
+      const val = document.createElement("span");
+      val.className = "meta-value";
+      val.textContent = cell.value;
+      val.title = cell.value;
+      box.append(lbl, val);
+      grid.appendChild(box);
+    } else if (prevVal !== cell.value) {
+      const val = box.querySelector<HTMLSpanElement>(".meta-value");
+      if (val) {
+        val.textContent = cell.value;
+        val.title = cell.value;
+      }
+      if (isLiveUpdate && prevVal !== undefined) {
+        triggerFlash(box);
+        changed = true;
+      }
+    }
+    lastValues.set(cell.key, cell.value);
+  }
+  return changed;
+}
+
+function renderVoiceSection(voice: VoiceStatus, isLiveUpdate: boolean): boolean {
+  const voiceKey = JSON.stringify({ model: voice.model, quota: voice.quota });
+  if (voiceKey === lastVoiceKey) return false;
+  const hadPrev = lastVoiceKey !== "";
+  lastVoiceKey = voiceKey;
+
+  const { quota } = voice;
+  if (quota) {
+    const tone = quotaTone(quota.percentUsed);
+    const pctRounded = Math.round(quota.percentUsed);
+    voicePill.className = tone ? `pill ${tone}` : "pill ok";
+    voicePill.textContent = `${pctRounded}% usati`;
+    voiceRemainingVal.textContent = formatCount(quota.remaining);
+    voiceRatio.textContent = `${formatCount(quota.used)} / ${formatCount(quota.limit)}`;
+    voiceProgress.max = Math.max(quota.limit, 1);
+    voiceProgress.value = Math.min(quota.used, Math.max(quota.limit, 1));
+    voiceProgress.className = tone ? `quota-bar ${tone}` : "quota-bar";
+    voiceProgress.setAttribute(
+      "aria-valuetext",
+      `${formatCount(quota.used)} di ${formatCount(quota.limit)} crediti usati (${pctRounded}%)`,
+    );
+    voiceBody.hidden = false;
+    voiceEmpty.hidden = true;
+  } else {
+    voicePill.className = "pill";
+    voicePill.textContent = "Non disponibile";
+    voiceBody.hidden = true;
+    voiceEmpty.hidden = false;
+    voiceEmpty.textContent = "Saldo ElevenLabs non disponibile al momento";
+  }
+
+  const cells = [
+    { key: "model", label: "Modello", value: voice.model },
+    { key: "tier", label: "Piano", value: quota ? formatTierLabel(quota.tier) : "n/d" },
+    { key: "reset", label: "Reset", value: quota ? formatResetDate(quota.nextResetAt) : "n/d" },
+  ];
+  const cellsChanged = syncMetaGrid(voiceGrid, cells, lastVoiceCells, isLiveUpdate);
+  if (isLiveUpdate && hadPrev) {
+    triggerFlash(voiceCard);
+    return true;
+  }
+  return cellsChanged;
+}
+
 async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
   const { status } = snapshot;
   statusLoading.hidden = true;
@@ -837,40 +979,13 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     { key: "model", label: "Modello", value: status.model },
     { key: "connectors", label: "Connettori", value: `${connectedCount}/${status.connectors.length}` },
   ];
-  const existingCells = new Map<string, HTMLDivElement>();
-  for (const child of [...engineGrid.children]) {
-    if (child instanceof HTMLDivElement && child.dataset["cellKey"]) {
-      existingCells.set(child.dataset["cellKey"], child);
-    }
+  if (syncMetaGrid(engineGrid, cells, lastEngineValues, isLiveUpdate)) {
+    anyChanged = true;
   }
-  for (const cell of cells) {
-    const prevVal = lastEngineValues.get(cell.key);
-    let box = existingCells.get(cell.key);
-    if (!box) {
-      box = document.createElement("div");
-      box.className = "meta-cell";
-      box.dataset["cellKey"] = cell.key;
-      const lbl = document.createElement("span");
-      lbl.className = "meta-label";
-      lbl.textContent = cell.label;
-      const val = document.createElement("span");
-      val.className = "meta-value";
-      val.textContent = cell.value;
-      val.title = cell.value;
-      box.append(lbl, val);
-      engineGrid.appendChild(box);
-    } else if (prevVal !== cell.value) {
-      const val = box.querySelector<HTMLSpanElement>(".meta-value");
-      if (val) {
-        val.textContent = cell.value;
-        val.title = cell.value;
-      }
-      if (isLiveUpdate && prevVal !== undefined) {
-        triggerFlash(box);
-        anyChanged = true;
-      }
-    }
-    lastEngineValues.set(cell.key, cell.value);
+
+  // 2b. Voice / ElevenLabs monthly credits
+  if (renderVoiceSection(status.voice, isLiveUpdate)) {
+    anyChanged = true;
   }
 
   const succeededRecentRunIds = new Set(

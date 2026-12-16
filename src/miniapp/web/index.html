@@ -55,6 +55,25 @@
               <div id="engine-grid" class="meta-grid"></div>
             </section>
 
+            <section id="voice-card" class="card" aria-labelledby="voice-heading">
+              <div class="card-head">
+                <h2 id="voice-heading">Voce · ElevenLabs</h2>
+                <span id="voice-pill" class="pill"></span>
+              </div>
+              <div id="voice-body" class="voice-body" hidden>
+                <div class="voice-summary">
+                  <div class="voice-remaining">
+                    <span id="voice-remaining-val" class="voice-num"></span>
+                    <span class="voice-unit">crediti rimasti</span>
+                  </div>
+                  <span id="voice-ratio" class="voice-ratio"></span>
+                </div>
+                <progress id="voice-progress" class="quota-bar" max="100" value="0" aria-labelledby="voice-heading"></progress>
+              </div>
+              <p id="voice-empty" class="empty-row" hidden></p>
+              <div id="voice-grid" class="meta-grid voice-grid"></div>
+            </section>
+
             <section class="card" aria-labelledby="active-heading">
               <div class="card-head">
                 <h2 id="active-heading">In corso</h2>

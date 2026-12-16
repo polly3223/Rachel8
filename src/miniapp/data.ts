@@ -11,6 +11,11 @@ import {
 import { getReasoningEffort } from "../lib/reasoning-effort.ts";
 import type { WorkStore } from "../lib/work-store.ts";
 import { workerBoard } from "../lib/workers.ts";
+import {
+  getCachedElevenLabsQuota,
+  resolveElevenLabsModelId,
+  type ElevenLabsQuota,
+} from "../telegram/voice.ts";
 import type {
   ConnectorSummary,
   HubSnapshot,
@@ -18,6 +23,7 @@ import type {
   TaskSummary,
   TodoData,
   TodoSection,
+  VoiceStatus,
   WorkerSummary,
 } from "./types.ts";
 
@@ -183,12 +189,13 @@ export interface SnapshotOptions {
   provider: AIProvider;
   model: string;
   defaultEffort?: string;
+  readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
 }
 
 export async function getHubSnapshot(
   options: SnapshotOptions,
 ): Promise<{ snapshot: HubSnapshot; fingerprint: string }> {
-  const [todos, effort, connectors] = await Promise.all([
+  const [todos, effort, connectors, voiceQuota] = await Promise.all([
     readTodos(options.todosPath),
     getReasoningEffort(
       options.sharedDir,
@@ -196,6 +203,9 @@ export async function getHubSnapshot(
       options.provider,
     ),
     readConnectorSummaries(options.sharedDir),
+    options.readVoiceQuota
+      ? options.readVoiceQuota().catch(() => null)
+      : getCachedElevenLabsQuota({ sharedDir: options.sharedDir }),
   ]);
 
   const activeRows = options.store.db
@@ -237,10 +247,29 @@ export async function getHubSnapshot(
     nextRun: task.next_run,
   }));
 
+  const voice: VoiceStatus = {
+    provider: "elevenlabs",
+    model: resolveElevenLabsModelId(),
+    quota: voiceQuota
+      ? {
+          tier: voiceQuota.tier,
+          status: voiceQuota.status,
+          used: voiceQuota.used,
+          limit: voiceQuota.limit,
+          remaining: voiceQuota.remaining,
+          percentUsed: voiceQuota.percentUsed,
+          nextResetAt: voiceQuota.nextResetAt,
+          canExtend: voiceQuota.canExtend,
+        }
+      : null,
+    fetchedAt: voiceQuota?.fetchedAt ?? null,
+  };
+
   const status = {
     provider: options.provider,
     model: options.model,
     effort,
+    voice,
     activeRuns: activeRows.map(mapRun),
     recentRuns: recentRows.map(mapRun),
     workers,
@@ -248,7 +277,17 @@ export async function getHubSnapshot(
     connectors,
   };
 
-  const fingerprint = String(Bun.hash(JSON.stringify({ todos, status })));
+  const fingerprint = String(
+    Bun.hash(
+      JSON.stringify({
+        todos,
+        status: {
+          ...status,
+          voice: { provider: voice.provider, model: voice.model, quota: voice.quota },
+        },
+      }),
+    ),
+  );
   return {
     snapshot: { todos, status, generatedAt: Date.now() },
     fingerprint,
