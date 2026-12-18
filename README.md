@@ -11,7 +11,7 @@ A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) 
 - **Serialized tasks with explicit recovery (`rachel_tasks`):** Cron (`Europe/Rome` default, DST-safe via `croner`), delayed one-offs, reminders, shell tasks, and agent tasks share the durable queue. Restarts record interruptions instead of blindly replaying side effects; recover explicitly with `/resume <work ID>` or `/retry_delivery <work ID>`.
 - **Provider-agnostic MCP Hub:** Connect Streamable HTTP MCP servers with Dynamic Client Registration OAuth (Linear, Atlassian, Attio, PostHog, or custom HTTPS endpoints) and Fluso Cloud apps (Gmail, Slack, Google Workspace) once in an encrypted-permission vault (`0600`) and expose them across all three providers via a local Unix-socket bridge.
 - **Telegram Rich Messages and voice:** Native rich Markdown delivery up to 32,768 characters with paragraph-aware chunking and single-receipt fallback, album grouping, quoted reply context, mid-turn steering, incoming speech-to-text (Groq or OpenAI), and optional ElevenLabs Opus OGG voice notes (`rachel_speak`).
-- **Optional Telegram Mini App Hub:** Opt-in read-only live dashboard (`MINIAPP_URL`) served on loopback by `Bun.serve`, authenticated via HMAC-SHA256 `X-Telegram-Init-Data` + `OWNER_TELEGRAM_USER_ID`, with live SSE updates driven by `fs.watch` across `todos.md`, `rachel.db`, settings, and MCP connectors.
+- **Optional Telegram Mini App Hub:** Opt-in read-only live dashboard (`MINIAPP_URL`) served on loopback by `Bun.serve`, authenticated via HMAC-SHA256 `X-Telegram-Init-Data` + `OWNER_TELEGRAM_USER_ID`, with live SSE updates (`fs.watch`) across `To-Do`, `Status` (engine, Antigravity & ElevenLabs quotas, runs, workers, schedules, connectors), and a sandboxed `Canvas` tab (`rachel-memory/canvas/current.html`).
 
 ## Quick Start
 
@@ -106,6 +106,7 @@ Rachel8/
 │   ├── ai/
 │   │   ├── index.ts            # Provider dispatcher, memory hot-reload, session fallback, /refresh
 │   │   ├── antigravity.ts      # Google Antigravity ACP adapter (static systemPrompt + live steer)
+│   │   ├── antigravity-quota.ts# Cached Antigravity CLI usage quota reader (agy usage --json)
 │   │   ├── codex.ts            # Bundled Codex stdio app-server adapter
 │   │   ├── claude.ts           # Claude Agent SDK adapter
 │   │   ├── rpc.ts              # Minimal JSONL stdio RPC client
@@ -129,7 +130,7 @@ Rachel8/
 │   ├── miniapp/
 │   │   ├── server.ts           # Loopback Bun.serve HTTP + SSE server with fs.watch
 │   │   ├── auth.ts             # Telegram WebApp HMAC-SHA256 initData verifier
-│   │   ├── data.ts             # Live snapshot aggregator (To-Do + Status)
+│   │   ├── data.ts             # Live snapshot aggregator (To-Do, Status, Quotas & Canvas)
 │   │   └── web/                # Vanilla TypeScript Mini App client (bundled via Bun.build)
 │   └── telegram/
 │       ├── bot.ts              # grammY bot commands and owner-only middleware

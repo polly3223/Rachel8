@@ -1,16 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import { saveFlusoCredentials, upsertConnector } from "../lib/mcp-store.ts";
 import { setReasoningEffort } from "../lib/reasoning-effort.ts";
 import { WorkStore } from "../lib/work-store.ts";
 import { manageWorker } from "../lib/workers.ts";
 import { verifyTelegramInitData } from "./auth.ts";
-import { parseTodosMarkdown } from "./data.ts";
+import {
+  extractCanvasTitle,
+  getHubSnapshot,
+  MAX_CANVAS_BYTES,
+  parseTodosMarkdown,
+  readCanvas,
+} from "./data.ts";
 import { createMiniAppServer, type MiniAppServerHandle } from "./server.ts";
-import type { HubSnapshot } from "./types.ts";
+import type { CanvasPayload, HubSnapshot } from "./types.ts";
 
 const TEST_BOT_TOKEN = "123456789:AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQrr";
 const OWNER_ID = 424242;
@@ -125,7 +132,7 @@ describe("parseTodosMarkdown", () => {
       "Last updated: 2026-12-02",
       "",
       "## Work",
-      "- [ ] **Modal (`prem-finetuning`):** check status",
+      "- [ ] **Deploy (`worker-api`):** check status",
       "- [ ] Ship hub",
       "",
       "## Personal",
@@ -140,7 +147,7 @@ describe("parseTodosMarkdown", () => {
     expect(parsed.sections).toEqual([
       {
         title: "Work",
-        items: ["**Modal (`prem-finetuning`):** check status", "Ship hub"],
+        items: ["**Deploy (`worker-api`):** check status", "Ship hub"],
       },
     ]);
     expect(parsed.recentDone).toHaveLength(15);
@@ -151,11 +158,11 @@ describe("parseTodosMarkdown", () => {
     const md = [
       "Last updated: 2026-12-10",
       "",
-      "## Customer",
-      "- [ ] **Tagliabue & Partners:**",
-      "  - PR pronta `#1280`",
-      "  - [ ] Verificare Google Docs e Sheets",
-      "  - [x] Gia completato (da escludere)",
+      "## Projects",
+      "- [ ] **Acme Portal:**",
+      "  - PR ready `#1280`",
+      "  - [ ] Verify Docs and Sheets integration",
+      "  - [x] Already finished (must exclude)",
       "- [ ] Single flat todo",
       "",
       "  - Stray indented line after blank line must not attach",
@@ -165,9 +172,9 @@ describe("parseTodosMarkdown", () => {
     expect(parsed.openCount).toBe(2);
     expect(parsed.sections).toEqual([
       {
-        title: "Customer",
+        title: "Projects",
         items: [
-          "**Tagliabue & Partners:**\n- PR pronta `#1280`\n- Verificare Google Docs e Sheets",
+          "**Acme Portal:**\n- PR ready `#1280`\n- Verify Docs and Sheets integration",
           "Single flat todo",
         ],
       },
@@ -175,8 +182,139 @@ describe("parseTodosMarkdown", () => {
   });
 });
 
+describe("extractCanvasTitle & readCanvas", () => {
+  test("extracts title from current.json, <title>, <h1>, or falls back to Canvas", async () => {
+    expect(extractCanvasTitle("<html><head><title>System &amp; Memory</title></head></html>")).toBe(
+      "System & Memory",
+    );
+    expect(extractCanvasTitle("<section><h1><span>Live</span> Diagram</h1></section>")).toBe(
+      "Live Diagram",
+    );
+    expect(extractCanvasTitle("<div>No title element</div>")).toBe("Canvas");
+
+    const dir = await mkdtemp(join(tmpdir(), "rachel-canvas-test-"));
+    cleanupPaths.push(dir);
+    expect(await readCanvas(dir)).toEqual({ canvas: null, html: null });
+
+    const canvasDir = join(dir, "rachel-memory", "canvas");
+    await mkdir(canvasDir, { recursive: true });
+    await writeFile(
+      join(canvasDir, "current.html"),
+      "<!doctype html><html><head><title>Fallback Title</title></head><body><h1>Heading</h1></body></html>",
+      "utf8",
+    );
+
+    const first = await readCanvas(dir);
+    expect(first.canvas?.title).toBe("Fallback Title");
+    expect(first.canvas?.subtitle).toBe("");
+    expect(first.canvas?.revision).toHaveLength(16);
+
+    await writeFile(
+      join(canvasDir, "current.json"),
+      JSON.stringify({ title: "Custom Board", subtitle: "Interactive notes" }),
+      "utf8",
+    );
+    const second = await readCanvas(dir);
+    expect(second.canvas?.title).toBe("Custom Board");
+    expect(second.canvas?.subtitle).toBe("Interactive notes");
+    expect(second.canvas?.revision).not.toBe(first.canvas?.revision);
+
+    // Oversized file guard (> 512 KB) returns null safely
+    await writeFile(join(canvasDir, "current.html"), "x".repeat(MAX_CANVAS_BYTES + 128), "utf8");
+    expect(await readCanvas(dir)).toEqual({ canvas: null, html: null });
+  });
+});
+
+describe("getHubSnapshot Antigravity quota gating & fingerprint stability", () => {
+  test("includes quota only for antigravity and ignores volatile fetchedAt in fingerprint", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-snapshot-quota-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    let quotaCalls = 0;
+    let fetchedAt = 1_000;
+    let remainingPercent = 84.9;
+    const readAntigravityQuota = (): Promise<AntigravityQuotaSnapshot | null> => {
+      quotaCalls += 1;
+      return Promise.resolve({
+        fetchedAt,
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                id: "gemini-5h",
+                name: "Five Hour Limit Remaining",
+                window: "5h",
+                remainingPercent,
+                resetAt: 1_797_611_283_000,
+              },
+            ],
+          },
+        ],
+      });
+    };
+
+    const codexSnap = await getHubSnapshot({
+      todosPath,
+      sharedDir: dir,
+      store,
+      ownerId: OWNER_ID,
+      provider: "codex",
+      model: "gpt-6.2-astra",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota,
+    });
+    expect(quotaCalls).toBe(0);
+    expect(codexSnap.snapshot.status.antigravityQuota).toBeNull();
+
+    const agyOne = await getHubSnapshot({
+      todosPath,
+      sharedDir: dir,
+      store,
+      ownerId: OWNER_ID,
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota,
+    });
+    expect(quotaCalls).toBe(1);
+    expect(agyOne.snapshot.status.antigravityQuota?.groups[0]?.buckets[0]?.remainingPercent).toBe(
+      84.9,
+    );
+
+    fetchedAt = 99_999;
+    const agySameBuckets = await getHubSnapshot({
+      todosPath,
+      sharedDir: dir,
+      store,
+      ownerId: OWNER_ID,
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota,
+    });
+    expect(agySameBuckets.fingerprint).toBe(agyOne.fingerprint);
+
+    remainingPercent = 72.5;
+    const agyChanged = await getHubSnapshot({
+      todosPath,
+      sharedDir: dir,
+      store,
+      ownerId: OWNER_ID,
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota,
+    });
+    expect(agyChanged.fingerprint).not.toBe(agyOne.fingerprint);
+  });
+});
+
 describe("createMiniAppServer", () => {
-  test("serves assets, enforces auth, redacts secrets, and pushes live SSE updates", async () => {
+  test("serves English assets, enforces auth, redacts secrets, and pushes live SSE updates", async () => {
     const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-test-"));
     cleanupPaths.push(dir);
     const todosPath = join(dir, "todos.md");
@@ -219,6 +357,7 @@ describe("createMiniAppServer", () => {
     store.claim("task");
 
     let mockVoiceUsed = 42_000;
+    let mockAgy5hRemaining = 84.9;
     const server = await createMiniAppServer({
       port: 0,
       botToken: TEST_BOT_TOKEN,
@@ -230,17 +369,43 @@ describe("createMiniAppServer", () => {
       model: "gemini-4-neon",
       pollIntervalMs: 150,
       heartbeatIntervalMs: 5_000,
-      readVoiceQuota: async () => ({
-        tier: "creator",
-        status: "active",
-        used: mockVoiceUsed,
-        limit: 200_000,
-        remaining: 200_000 - mockVoiceUsed,
-        percentUsed: Math.round((mockVoiceUsed / 200_000) * 1000) / 10,
-        nextResetAt: 1_798_624_858_000,
-        canExtend: false,
-        fetchedAt: Date.now(),
-      }),
+      readVoiceQuota: () =>
+        Promise.resolve({
+          tier: "creator",
+          status: "active",
+          used: mockVoiceUsed,
+          limit: 200_000,
+          remaining: 200_000 - mockVoiceUsed,
+          percentUsed: Math.round((mockVoiceUsed / 200_000) * 1000) / 10,
+          nextResetAt: 1_798_624_858_000,
+          canExtend: false,
+          fetchedAt: Date.now(),
+        }),
+      readAntigravityQuota: () =>
+        Promise.resolve({
+          fetchedAt: Date.now(),
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                {
+                  id: "gemini-weekly",
+                  name: "Weekly Limit Remaining",
+                  window: "weekly",
+                  remainingPercent: 22.1,
+                  resetAt: Date.parse("2026-12-19T22:28:04Z"),
+                },
+                {
+                  id: "gemini-5h",
+                  name: "Five Hour Limit Remaining",
+                  window: "5h",
+                  remainingPercent: mockAgy5hRemaining,
+                  resetAt: Date.parse("2026-12-18T16:28:03Z"),
+                },
+              ],
+            },
+          ],
+        }),
     });
     handles.push(server);
 
@@ -258,31 +423,58 @@ describe("createMiniAppServer", () => {
     expect(htmlRes.status).toBe(200);
     expect(htmlRes.headers.get("content-security-policy")).toContain("default-src 'self'");
     const htmlText = await htmlRes.text();
+    expect(htmlText).toContain('<html lang="en">');
     expect(htmlText).toContain("user-scalable=no");
     expect(htmlText).toContain("maximum-scale=1");
-    expect(htmlText).toContain("voice-progress");
+    expect(htmlText).toContain("engine-card");
+    expect(htmlText).toContain("engine-quota");
+    expect(htmlText).toContain("voice-card");
+    expect(htmlText).toContain("voice-quota");
+    expect(htmlText).not.toContain("antigravity-card");
+    expect(htmlText).not.toContain("effort-pill");
+    expect(htmlText).not.toContain("voice-pill");
+    expect(htmlText).not.toContain("canvas-bar");
+    expect(htmlText).not.toContain("canvas-reload");
+    expect(htmlText).toContain("tab-canvas");
+    expect(htmlText.indexOf('id="tab-todos"')).toBeLessThan(htmlText.indexOf('id="tab-canvas"'));
+    expect(htmlText.indexOf('id="tab-canvas"')).toBeLessThan(htmlText.indexOf('id="tab-status"'));
+    expect(htmlText).toContain('sandbox="allow-scripts"');
+    expect(htmlText).not.toContain("allow-same-origin");
     expect(cssRes.status).toBe(200);
     const cssText = await cssRes.text();
     expect(cssText).toContain("touch-action: pan-y");
     expect(cssText).toContain("interpolate-size: allow-keywords");
     expect(cssText).toContain("#panel-todos .todo-text");
     expect(cssText).toContain("user-select: text");
-    expect(cssText).toContain(".quota-bar");
+    expect(cssText).toContain(".twin-grid");
+    expect(cssText).toContain(".quota-bar.ok");
+    expect(cssText).toContain(".canvas-frame");
     expect(jsRes.status).toBe(200);
     const jsText = await jsRes.text();
     expect(jsText).toContain("/api/events");
+    expect(jsText).toContain("/api/canvas");
     expect(jsText).toContain("gesturestart");
     expect(jsText).toContain("live-exit-done");
     expect(jsText).toContain("pageshow");
     expect(jsText).toContain("liveKey");
     expect(jsText).toContain("todo-sublist");
-    expect(jsText).toContain("voice-progress");
+    expect(jsText).toContain("engine-quota");
+    expect(jsText).toContain("voice-quota-list");
+    expect(jsText).toContain("rachel-canvas-height");
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
+    expect((await fetch(`${base}/api/canvas`)).status).toBe(401);
     expect((await fetch(`${base}/api/events`)).status).toBe(401);
     expect(
       (
         await fetch(`${base}/api/hub`, {
+          headers: { "X-Telegram-Init-Data": signInitData(999999) },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${base}/api/canvas`, {
           headers: { "X-Telegram-Init-Data": signInitData(999999) },
         })
       ).status,
@@ -297,19 +489,27 @@ describe("createMiniAppServer", () => {
 
     const snapshot = JSON.parse(rawHubText) as HubSnapshot;
     expect(snapshot.todos.openCount).toBe(1);
+    expect(snapshot.canvas).toBeNull();
     expect(snapshot.status.effort).toBe("xhigh");
     expect(snapshot.status.provider).toBe("antigravity");
+    expect(snapshot.status.antigravityQuota?.groups[0]?.name).toBe("Gemini Models");
+    expect(snapshot.status.antigravityQuota?.groups[0]?.buckets[1]?.remainingPercent).toBe(84.9);
     expect(snapshot.status.voice.provider).toBe("elevenlabs");
     expect(snapshot.status.voice.model).toBe("eleven_v4_turbo");
     expect(snapshot.status.voice.quota?.used).toBe(42_000);
     expect(snapshot.status.voice.quota?.remaining).toBe(158_000);
     expect(snapshot.status.tasks.map((task) => task.name)).toEqual(["morning-check"]);
     expect(snapshot.status.workers.map((worker) => worker.name)).toEqual(["live-worker"]);
-    expect(snapshot.status.connectors.find((item) => item.name === "fluso")?.state).toBe(
-      "connected",
-    );
+    const flusoConnector = snapshot.status.connectors.find((item) => item.name === "fluso");
+    expect(flusoConnector?.state).toBe("connected");
+    expect(flusoConnector?.detail).toBe("Active token");
 
-    // Verify live SSE initial push + immediate file-change push
+    const emptyCanvasRes = await fetch(`${base}/api/canvas`, { headers: validHeader });
+    expect(emptyCanvasRes.status).toBe(200);
+    expect(emptyCanvasRes.headers.get("cache-control")).toBe("no-store");
+    expect((await emptyCanvasRes.json()) as CanvasPayload).toEqual({ canvas: null, html: null });
+
+    // Verify live SSE initial push + immediate file-change & quota pushes
     const abort = new AbortController();
     const sseRes = await fetch(`${base}/api/events`, {
       headers: validHeader,
@@ -337,15 +537,18 @@ describe("createMiniAppServer", () => {
     expect(thirdEvent.status.voice.quota?.used).toBe(55_000);
     expect(thirdEvent.status.voice.quota?.remaining).toBe(145_000);
 
+    mockAgy5hRemaining = 61.2;
+    const fourthEvent = await sseClient.nextEvent();
+    expect(fourthEvent.status.antigravityQuota?.groups[0]?.buckets[1]?.remainingPercent).toBe(61.2);
+
     await sseClient.close();
   });
 
-  test("watches rachel.db/settings/connectors via fs.watch and broadcasts multi-client changes without losing updates", async () => {
+  test("watches rachel.db/settings/canvas via fs.watch and broadcasts multi-client changes without losing updates", async () => {
     const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-live-"));
     cleanupPaths.push(dir);
     const memDir = join(dir, "rachel-memory");
     const todosPath = join(memDir, "context", "todos.md");
-    const { mkdir } = await import("node:fs/promises");
     await mkdir(join(memDir, "context"), { recursive: true });
     await writeFile(todosPath, "Last updated: 2026-12-04\n\n## Ops\n- [ ] Base\n", "utf8");
     await setReasoningEffort(dir, "xhigh", "antigravity");
@@ -369,6 +572,8 @@ describe("createMiniAppServer", () => {
       model: "gemini-4-neon",
       pollIntervalMs: 60_000,
       heartbeatIntervalMs: 60_000,
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota: () => Promise.resolve(null),
     });
     handles.push(server);
 
@@ -386,6 +591,7 @@ describe("createMiniAppServer", () => {
     const initialA = await clientA.nextEvent();
     expect(initialA.status.tasks).toHaveLength(0);
     expect(initialA.status.effort).toBe("xhigh");
+    expect(initialA.canvas).toBeNull();
 
     // 1. Add a scheduled task from external SQLite connection -> fs.watch pushes immediately
     externalStore.add(
@@ -402,7 +608,36 @@ describe("createMiniAppServer", () => {
     const afterEffort = await clientA.nextEvent();
     expect(afterEffort.status.effort).toBe("high");
 
-    // 3. Multi-client race test: cancel task and immediately connect Client B; BOTH A and B must see removal
+    // 3. Canvas lifecycle (create -> update -> delete) -> fs.watch on rachel-memory/canvas pushes immediately
+    const canvasHtmlPath = join(memDir, "canvas", "current.html");
+    await writeFile(
+      canvasHtmlPath,
+      "<!doctype html><html><head><title>First Canvas</title></head><body><h1>Hello</h1></body></html>",
+      "utf8",
+    );
+    const afterCanvasCreate = await clientA.nextEvent();
+    expect(afterCanvasCreate.canvas?.title).toBe("First Canvas");
+
+    const canvasPayloadRes = await fetch(`${base}/api/canvas`, { headers: validHeader });
+    expect(canvasPayloadRes.status).toBe(200);
+    const canvasPayload = (await canvasPayloadRes.json()) as CanvasPayload;
+    expect(canvasPayload.canvas?.title).toBe("First Canvas");
+    expect(canvasPayload.html).toContain("<h1>Hello</h1>");
+
+    await writeFile(
+      canvasHtmlPath,
+      "<!doctype html><html><head><title>Updated Canvas</title></head><body><h1>V2</h1></body></html>",
+      "utf8",
+    );
+    const afterCanvasUpdate = await clientA.nextEvent();
+    expect(afterCanvasUpdate.canvas?.title).toBe("Updated Canvas");
+    expect(afterCanvasUpdate.canvas?.revision).not.toBe(afterCanvasCreate.canvas?.revision);
+
+    await unlink(canvasHtmlPath);
+    const afterCanvasDelete = await clientA.nextEvent();
+    expect(afterCanvasDelete.canvas).toBeNull();
+
+    // 4. Multi-client race test: cancel task and immediately connect Client B; BOTH A and B must see removal
     externalStore.cancelSchedule("weekly-feedback-logs");
     const clientB = await openClient();
     const [updateA, initialB] = await Promise.all([clientA.nextEvent(), clientB.nextEvent()]);

@@ -1,12 +1,13 @@
-import { existsSync, type FSWatcher, watch } from "node:fs";
+import { existsSync, type FSWatcher, mkdirSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import type { AIProvider } from "../ai/provider.ts";
 import { logger } from "../lib/logger.ts";
 import type { WorkStore } from "../lib/work-store.ts";
 import type { ElevenLabsQuota } from "../telegram/voice.ts";
 import { verifyTelegramInitData } from "./auth.ts";
-import { getHubSnapshot } from "./data.ts";
+import { getHubSnapshot, readCanvas } from "./data.ts";
 import type { HubSnapshot } from "./types.ts";
 
 const SECURITY_HEADERS = {
@@ -16,10 +17,12 @@ const SECURITY_HEADERS = {
 
 const HTML_CSP = [
   "default-src 'self'",
-  "script-src 'self' https://telegram.org",
+  "script-src 'self' https://telegram.org 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
+  "font-src 'self' data:",
   "connect-src 'self'",
+  "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
 ].join("; ");
@@ -49,6 +52,7 @@ export interface MiniAppServerOptions {
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
+  readAntigravityQuota?: () => Promise<AntigravityQuotaSnapshot | null>;
 }
 
 export interface MiniAppServerHandle {
@@ -120,6 +124,7 @@ export async function createMiniAppServer(
       model: options.model,
       defaultEffort: options.defaultEffort,
       readVoiceQuota: options.readVoiceQuota,
+      readAntigravityQuota: options.readAntigravityQuota,
     });
 
   function removeClient(controller: ReadableStreamDefaultController<Uint8Array>): void {
@@ -195,13 +200,24 @@ export async function createMiniAppServer(
       addFiles(dirname(dbFile), [dbName, `${dbName}-wal`, `${dbName}-shm`]);
     }
 
-    addFiles(join(options.sharedDir, "rachel-memory"), [
+    const memDir = join(options.sharedDir, "rachel-memory");
+    addFiles(memDir, [
       "rachel.db",
       "rachel.db-wal",
       "rachel.db-shm",
       "antigravity-settings.json",
       "runtime-settings.json",
+      "canvas",
     ]);
+    const canvasDir = join(memDir, "canvas");
+    if (!existsSync(canvasDir) && existsSync(memDir)) {
+      try {
+        mkdirSync(canvasDir, { recursive: true });
+      } catch {
+        /* Fallback polling remains active. */
+      }
+    }
+    addFiles(canvasDir, ["current.html", "current.json"]);
     addFiles(join(options.sharedDir, "vault", "mcp"), ["connectors.json", "fluso.json"]);
     addFiles(join(options.sharedDir, "vault", "mcp", "oauth"), null);
 
@@ -343,6 +359,22 @@ export async function createMiniAppServer(
     return new Response(stream, { headers: SSE_HEADERS });
   }
 
+  async function handleApiRequest(pathname: string, req: Request): Promise<Response | null> {
+    if (pathname !== "/api/hub" && pathname !== "/api/canvas" && pathname !== "/api/events") {
+      return null;
+    }
+    const denied = authorize(req);
+    if (denied) return denied;
+    if (pathname === "/api/events") return createEventsResponse(req);
+    const body =
+      pathname === "/api/canvas"
+        ? await readCanvas(options.sharedDir)
+        : (await readSnapshot()).snapshot;
+    return Response.json(body, {
+      headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
+    });
+  }
+
   const server = Bun.serve({
     hostname,
     port: options.port,
@@ -355,20 +387,8 @@ export async function createMiniAppServer(
       const staticResponse = serveStaticAsset(pathname);
       if (staticResponse) return staticResponse;
 
-      if (pathname === "/api/hub") {
-        const denied = authorize(req);
-        if (denied) return denied;
-        const { snapshot } = await readSnapshot();
-        return Response.json(snapshot, {
-          headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" },
-        });
-      }
-
-      if (pathname === "/api/events") {
-        const denied = authorize(req);
-        if (denied) return denied;
-        return createEventsResponse(req);
-      }
+      const apiResponse = await handleApiRequest(pathname, req);
+      if (apiResponse) return apiResponse;
 
       return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
     },

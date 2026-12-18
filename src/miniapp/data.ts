@@ -1,5 +1,13 @@
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+  type AntigravityQuotaSnapshot,
+  getCachedAntigravityQuota,
+} from "../ai/antigravity-quota.ts";
 import type { AIProvider } from "../ai/provider.ts";
+import { logger } from "../lib/logger.ts";
 import { OAUTH_PENDING_TTL_MS } from "../lib/mcp-oauth.ts";
 import {
   BUILTIN_CONNECTORS,
@@ -17,6 +25,8 @@ import {
   resolveElevenLabsModelId,
 } from "../telegram/voice.ts";
 import type {
+  AntigravityQuotaStatus,
+  CanvasPayload,
   ConnectorSummary,
   HubSnapshot,
   RunSummary,
@@ -27,10 +37,21 @@ import type {
   WorkerSummary,
 } from "./types.ts";
 
+export const MAX_CANVAS_BYTES = 512 * 1024;
+
 const ACTIVE_STATES = new Set(["queued", "running", "pending_message", "steering"]);
 const LINE_SPLIT_RE = /\r?\n/;
 const INDENTED_RE = /^[ \t]+/;
 const DONE_SUBITEM_RE = /^\[[xX→]\]\s/;
+const HTML_TITLE_RE = /<title\b[^>]*>([\s\S]*?)<\/title>/i;
+const HTML_H1_RE = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i;
+const HTML_TAG_RE = /<[^>]*>/g;
+const WHITESPACE_RUN_RE = /\s+/g;
+
+const canvasMetaSchema = z.object({
+  title: z.string().optional(),
+  subtitle: z.string().optional(),
+});
 
 interface TodoParseState {
   lastUpdated: string;
@@ -128,15 +149,104 @@ async function readTodos(todosPath: string): Promise<TodoData> {
   }
 }
 
+function cleanHtmlHeadingText(raw: string): string {
+  return raw
+    .replace(HTML_TAG_RE, " ")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&nbsp;", " ")
+    .replace(WHITESPACE_RUN_RE, " ")
+    .trim();
+}
+
+export function extractCanvasTitle(html: string): string {
+  const titleMatch = HTML_TITLE_RE.exec(html);
+  const fromTitle = titleMatch?.[1] ? cleanHtmlHeadingText(titleMatch[1]) : "";
+  if (fromTitle) return fromTitle.slice(0, 120);
+  const h1Match = HTML_H1_RE.exec(html);
+  const fromH1 = h1Match?.[1] ? cleanHtmlHeadingText(h1Match[1]) : "";
+  if (fromH1) return fromH1.slice(0, 120);
+  return "Canvas";
+}
+
+async function readCanvasMeta(canvasDir: string): Promise<{ title: string; subtitle: string }> {
+  const metaPath = join(canvasDir, "current.json");
+  try {
+    const raw = await readFile(metaPath, "utf8");
+    const parsed = canvasMetaSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return { title: "", subtitle: "" };
+    return {
+      title: parsed.data.title?.trim().slice(0, 120) ?? "",
+      subtitle: parsed.data.subtitle?.trim().slice(0, 160) ?? "",
+    };
+  } catch {
+    return { title: "", subtitle: "" };
+  }
+}
+
+export async function readCanvas(sharedDir: string): Promise<CanvasPayload> {
+  const canvasDir = join(sharedDir, "rachel-memory", "canvas");
+  const htmlPath = join(canvasDir, "current.html");
+  const info = await stat(htmlPath).catch(() => null);
+  if (!info?.isFile()) return { canvas: null, html: null };
+
+  if (info.size > MAX_CANVAS_BYTES) {
+    logger.warn("Mini App canvas exceeds size limit", {
+      sizeBytes: info.size,
+      maxBytes: MAX_CANVAS_BYTES,
+    });
+    return { canvas: null, html: null };
+  }
+
+  let html: string;
+  try {
+    html = await readFile(htmlPath, "utf8");
+  } catch {
+    return { canvas: null, html: null };
+  }
+
+  const sizeBytes = Buffer.byteLength(html, "utf8");
+  if (sizeBytes > MAX_CANVAS_BYTES) {
+    logger.warn("Mini App canvas exceeds size limit", { sizeBytes, maxBytes: MAX_CANVAS_BYTES });
+    return { canvas: null, html: null };
+  }
+
+  const meta = await readCanvasMeta(canvasDir);
+  const title = meta.title || extractCanvasTitle(html);
+  const subtitle = meta.subtitle;
+  const revision = createHash("sha256")
+    .update(html)
+    .update("\0")
+    .update(title)
+    .update("\0")
+    .update(subtitle)
+    .digest("hex")
+    .slice(0, 16);
+
+  return {
+    canvas: {
+      title,
+      subtitle,
+      updatedAt: Math.trunc(info.mtimeMs),
+      sizeBytes,
+      revision,
+    },
+    html,
+  };
+}
+
 type ConnectorRecord = Awaited<ReturnType<typeof loadConnectors>>[string];
 
 function describeReadyHttpConnector(
   spec: Extract<ConnectorRecord, { type: "http" }>,
   state: Awaited<ReturnType<typeof loadOAuthState>>,
 ): string {
-  if (spec.noAuth) return "Senza auth";
-  if (spec.headers && Object.keys(spec.headers).length > 0) return "Header statici";
-  return state.tokens?.refresh_token ? "OAuth attivo" : "OAuth connesso";
+  if (spec.noAuth) return "No auth";
+  if (spec.headers && Object.keys(spec.headers).length > 0) return "Static headers";
+  return state.tokens?.refresh_token ? "OAuth active" : "OAuth connected";
 }
 
 async function summarizeConnector(
@@ -144,13 +254,13 @@ async function summarizeConnector(
   name: string,
   spec: ConnectorRecord | undefined,
 ): Promise<ConnectorSummary> {
-  if (!spec) return { name, type: "preset", state: "setup", detail: "Preset disponibile" };
-  if (!spec.enabled) return { name, type: spec.type, state: "disabled", detail: "Disabilitato" };
+  if (!spec) return { name, type: "preset", state: "setup", detail: "Preset available" };
+  if (!spec.enabled) return { name, type: spec.type, state: "disabled", detail: "Disabled" };
   if (spec.type === "fluso") {
     const creds = await loadFlusoCredentials(sharedDir);
     return creds?.token
-      ? { name, type: "fluso", state: "connected", detail: "Token attivo" }
-      : { name, type: "fluso", state: "setup", detail: "Token richiesto" };
+      ? { name, type: "fluso", state: "connected", detail: "Active token" }
+      : { name, type: "fluso", state: "setup", detail: "Token required" };
   }
   const state = await loadOAuthState(sharedDir, name);
   if (isHttpConnectorReady(spec, state)) {
@@ -162,9 +272,9 @@ async function summarizeConnector(
     };
   }
   if (state.pending && Date.now() - state.pending.createdAt <= OAUTH_PENDING_TTL_MS) {
-    return { name, type: "http", state: "pending", detail: "Autorizzazione in attesa" };
+    return { name, type: "http", state: "pending", detail: "Pending authorization" };
   }
-  return { name, type: "http", state: "setup", detail: "Auth richiesta" };
+  return { name, type: "http", state: "setup", detail: "Auth required" };
 }
 
 async function readConnectorSummaries(sharedDir: string): Promise<ConnectorSummary[]> {
@@ -224,6 +334,35 @@ function mapRun(row: RawRunRow): RunSummary {
   };
 }
 
+function resolveAntigravityQuota(
+  options: SnapshotOptions,
+): Promise<AntigravityQuotaSnapshot | null> {
+  if (options.provider !== "antigravity") return Promise.resolve(null);
+  if (options.readAntigravityQuota) {
+    return options.readAntigravityQuota().catch(() => null);
+  }
+  return getCachedAntigravityQuota();
+}
+
+function mapAntigravityQuota(
+  quota: AntigravityQuotaSnapshot | null,
+): AntigravityQuotaStatus | null {
+  if (!quota) return null;
+  return {
+    groups: quota.groups.map((group) => ({
+      name: group.name,
+      buckets: group.buckets.map((bucket) => ({
+        id: bucket.id,
+        name: bucket.name,
+        window: bucket.window,
+        remainingPercent: bucket.remainingPercent,
+        resetAt: bucket.resetAt,
+      })),
+    })),
+    fetchedAt: quota.fetchedAt,
+  };
+}
+
 export interface SnapshotOptions {
   todosPath: string;
   sharedDir: string;
@@ -233,12 +372,13 @@ export interface SnapshotOptions {
   model: string;
   defaultEffort?: string;
   readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
+  readAntigravityQuota?: () => Promise<AntigravityQuotaSnapshot | null>;
 }
 
 export async function getHubSnapshot(
   options: SnapshotOptions,
 ): Promise<{ snapshot: HubSnapshot; fingerprint: string }> {
-  const [todos, effort, connectors, voiceQuota] = await Promise.all([
+  const [todos, effort, connectors, voiceQuota, agyQuota, canvasPayload] = await Promise.all([
     readTodos(options.todosPath),
     getReasoningEffort(
       options.sharedDir,
@@ -249,6 +389,8 @@ export async function getHubSnapshot(
     options.readVoiceQuota
       ? options.readVoiceQuota().catch(() => null)
       : getCachedElevenLabsQuota({ sharedDir: options.sharedDir }),
+    resolveAntigravityQuota(options),
+    readCanvas(options.sharedDir),
   ]);
 
   const activeRows = options.store.db
@@ -310,10 +452,13 @@ export async function getHubSnapshot(
     fetchedAt: voiceQuota?.fetchedAt ?? null,
   };
 
+  const antigravityQuota = mapAntigravityQuota(agyQuota);
+
   const status = {
     provider: options.provider,
     model: options.model,
     effort,
+    antigravityQuota,
     voice,
     activeRuns: activeRows.map(mapRun),
     recentRuns: recentRows.map(mapRun),
@@ -322,19 +467,29 @@ export async function getHubSnapshot(
     connectors,
   };
 
+  const { canvas } = canvasPayload;
   const fingerprint = String(
     Bun.hash(
       JSON.stringify({
         todos,
         status: {
           ...status,
+          antigravityQuota: antigravityQuota ? antigravityQuota.groups : null,
           voice: { provider: voice.provider, model: voice.model, quota: voice.quota },
         },
+        canvas: canvas
+          ? {
+              title: canvas.title,
+              subtitle: canvas.subtitle,
+              sizeBytes: canvas.sizeBytes,
+              revision: canvas.revision,
+            }
+          : null,
       }),
     ),
   );
   return {
-    snapshot: { todos, status, generatedAt: Date.now() },
+    snapshot: { todos, status, canvas, generatedAt: Date.now() },
     fingerprint,
   };
 }

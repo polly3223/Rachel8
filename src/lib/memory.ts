@@ -150,7 +150,7 @@ const topicName = (topic: string) => {
 };
 
 export async function initializeMemorySystem(): Promise<void> {
-  for (const dir of [base, context, join(base, "daily-logs")])
+  for (const dir of [base, context, join(base, "daily-logs"), join(base, "canvas")])
     await mkdir(dir, { recursive: true });
 }
 export function loadCoreMemory(): Promise<string> {

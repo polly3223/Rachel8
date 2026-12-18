@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -12,13 +12,17 @@
   <h1 class="sr-only">Rachel Hub</h1>
 
   <header class="topbar">
-    <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Sezioni Rachel Hub">
+    <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Rachel Hub sections">
       <button type="button" role="tab" id="tab-todos" aria-selected="true" focusgroupstart tabindex="0">
         <span>To-Do</span>
         <span id="todos-tab-count" class="tab-count" hidden>0</span>
       </button>
+      <button type="button" role="tab" id="tab-canvas" aria-selected="false" tabindex="-1">
+        <span>Canvas</span>
+        <span id="canvas-tab-dot" class="tab-dot" hidden aria-hidden="true"></span>
+      </button>
       <button type="button" role="tab" id="tab-status" aria-selected="false" tabindex="-1">
-        <span>Stato</span>
+        <span>Status</span>
         <span id="status-tab-count" class="tab-count accent" hidden>0</span>
       </button>
     </div>
@@ -30,11 +34,11 @@
     <div class="panels">
       <div id="panel-todos" role="tabpanel" aria-labelledby="tab-todos">
         <div class="panel-body">
-          <div id="todos-loading" class="empty-box">Caricamento to-do...</div>
+          <div id="todos-loading" class="empty-box">Loading to-dos...</div>
           <div id="todos-sections" class="stack" hidden></div>
           <section id="done-accordion" class="card disclosure-card" hidden>
             <button type="button" id="done-toggle" class="disclosure-btn" aria-expanded="false">
-              <span id="done-summary">Completati di recente</span>
+              <span id="done-summary">Recently completed</span>
             </button>
             <div id="done-body" class="disclosure-body" hidden="until-found">
               <ul id="done-list" class="done-list"></ul>
@@ -43,40 +47,64 @@
         </div>
       </div>
 
+      <div id="panel-canvas" role="tabpanel" aria-labelledby="tab-canvas" hidden="until-found">
+        <div class="panel-body canvas-panel-body">
+          <div id="canvas-loading" class="empty-box">Loading canvas...</div>
+
+          <section id="canvas-empty" class="card canvas-empty-card" hidden>
+            <div class="canvas-empty-inner">
+              <div class="canvas-empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="14" rx="2.5"></rect>
+                  <path d="M8 21h8M12 18v3"></path>
+                </svg>
+              </div>
+              <h2 class="canvas-empty-title">No active canvas</h2>
+              <p class="canvas-empty-hint">When Rachel creates a diagram, chart, or interactive view, it will appear here live.</p>
+            </div>
+          </section>
+
+          <iframe
+            id="canvas-frame"
+            class="canvas-frame"
+            title="Rachel Canvas"
+            sandbox="allow-scripts"
+            referrerpolicy="no-referrer"
+            scrolling="no"
+            hidden
+          ></iframe>
+        </div>
+      </div>
+
       <div id="panel-status" role="tabpanel" aria-labelledby="tab-status" hidden="until-found">
         <div class="panel-body">
-          <div id="status-loading" class="empty-box">Caricamento stato...</div>
+          <div id="status-loading" class="empty-box">Loading status...</div>
           <div id="status-content" class="stack" hidden>
-            <section class="card" aria-labelledby="engine-heading">
+            <section id="engine-card" class="card" aria-labelledby="engine-heading">
               <div class="card-head">
-                <h2 id="engine-heading">Motore e Effort</h2>
-                <span id="effort-pill" class="pill accent"></span>
+                <h2 id="engine-heading">Engine</h2>
               </div>
-              <div id="engine-grid" class="meta-grid"></div>
+              <div id="engine-grid" class="meta-grid twin-grid"></div>
+              <div id="engine-quota" class="quota-section" hidden>
+                <div id="engine-quota-list" class="quota-list" hidden></div>
+                <p id="engine-quota-empty" class="empty-row quota-empty" hidden></p>
+              </div>
             </section>
 
             <section id="voice-card" class="card" aria-labelledby="voice-heading">
               <div class="card-head">
-                <h2 id="voice-heading">Voce · ElevenLabs</h2>
-                <span id="voice-pill" class="pill"></span>
+                <h2 id="voice-heading">Voice</h2>
               </div>
-              <div id="voice-body" class="voice-body" hidden>
-                <div class="voice-summary">
-                  <div class="voice-remaining">
-                    <span id="voice-remaining-val" class="voice-num"></span>
-                    <span class="voice-unit">crediti rimasti</span>
-                  </div>
-                  <span id="voice-ratio" class="voice-ratio"></span>
-                </div>
-                <progress id="voice-progress" class="quota-bar" max="100" value="0" aria-labelledby="voice-heading"></progress>
+              <div id="voice-grid" class="meta-grid twin-grid"></div>
+              <div id="voice-quota" class="quota-section">
+                <div id="voice-quota-list" class="quota-list" hidden></div>
+                <p id="voice-quota-empty" class="empty-row quota-empty" hidden></p>
               </div>
-              <p id="voice-empty" class="empty-row" hidden></p>
-              <div id="voice-grid" class="meta-grid voice-grid"></div>
             </section>
 
             <section class="card" aria-labelledby="active-heading">
               <div class="card-head">
-                <h2 id="active-heading">In corso</h2>
+                <h2 id="active-heading">Active Runs</h2>
                 <span id="active-count" class="card-count">0</span>
               </div>
               <ul id="active-list" class="item-list"></ul>
@@ -84,7 +112,7 @@
 
             <section class="card" aria-labelledby="workers-heading">
               <div class="card-head">
-                <h2 id="workers-heading">Worker attivi</h2>
+                <h2 id="workers-heading">Active Workers</h2>
                 <span id="workers-count" class="card-count">0</span>
               </div>
               <ul id="workers-list" class="item-list"></ul>
@@ -92,7 +120,7 @@
 
             <section class="card" aria-labelledby="tasks-heading">
               <div class="card-head">
-                <h2 id="tasks-heading">Schedule attivi</h2>
+                <h2 id="tasks-heading">Scheduled Tasks</h2>
                 <span id="tasks-count" class="card-count">0</span>
               </div>
               <ul id="tasks-list" class="item-list"></ul>
@@ -100,7 +128,7 @@
 
             <section class="card" aria-labelledby="connectors-heading">
               <div class="card-head">
-                <h2 id="connectors-heading">Connettori MCP</h2>
+                <h2 id="connectors-heading">MCP Connectors</h2>
                 <span id="connectors-count" class="card-count">0</span>
               </div>
               <ul id="connectors-list" class="item-list"></ul>
@@ -108,7 +136,7 @@
 
             <section id="recent-accordion" class="card disclosure-card" hidden>
               <button type="button" id="recent-toggle" class="disclosure-btn" aria-expanded="false">
-                <span id="recent-summary">Ultimi turni</span>
+                <span id="recent-summary">Recent Runs</span>
               </button>
               <div id="recent-body" class="disclosure-body" hidden="until-found">
                 <ul id="recent-list" class="done-list"></ul>
@@ -123,7 +151,7 @@
   <footer class="footer">
     <span id="live-pill" class="live-inline connecting" role="status" aria-live="polite">
       <span class="live-dot" aria-hidden="true"></span>
-      <span id="live-label">Connessione...</span>
+      <span id="live-label">Connecting...</span>
     </span>
     <span id="footer-meta"></span>
   </footer>

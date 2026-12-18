@@ -1,4 +1,8 @@
 import type {
+  AntigravityQuotaBucketSummary,
+  AntigravityQuotaGroupSummary,
+  AntigravityQuotaStatus,
+  CanvasPayload,
   ConnectorSummary,
   HubSnapshot,
   RunSummary,
@@ -28,7 +32,8 @@ declare global {
   }
 }
 
-type TabId = "todos" | "status";
+type TabId = "todos" | "status" | "canvas";
+type ThemeMode = "light" | "dark";
 
 const tg = window.Telegram?.WebApp;
 
@@ -56,7 +61,7 @@ function lockNativeViewportZoom(): void {
         const target = event.target as HTMLElement | null;
         if (
           !target?.closest(
-            "button, a, input, textarea, select, [role='tab'], .todo-text, #done-list",
+            "button, a, input, textarea, select, [role='tab'], .todo-text, #done-list, iframe",
           )
         ) {
           event.preventDefault();
@@ -69,6 +74,132 @@ function lockNativeViewportZoom(): void {
 }
 
 lockNativeViewportZoom();
+
+const darkMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+function getCurrentTheme(): ThemeMode {
+  if (tg?.colorScheme === "dark" || tg?.colorScheme === "light") return tg.colorScheme;
+  return darkMediaQuery.matches ? "dark" : "light";
+}
+
+function byId<T extends HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing element #${id}`);
+  return element as T;
+}
+
+const livePill = byId<HTMLSpanElement>("live-pill");
+const liveLabel = byId<HTMLSpanElement>("live-label");
+const banner = byId<HTMLDivElement>("banner");
+const footerMeta = byId<HTMLSpanElement>("footer-meta");
+
+const tabTodos = byId<HTMLButtonElement>("tab-todos");
+const tabStatus = byId<HTMLButtonElement>("tab-status");
+const tabCanvas = byId<HTMLButtonElement>("tab-canvas");
+const panelTodos = byId<HTMLDivElement>("panel-todos");
+const panelStatus = byId<HTMLDivElement>("panel-status");
+const panelCanvas = byId<HTMLDivElement>("panel-canvas");
+const todosTabCount = byId<HTMLSpanElement>("todos-tab-count");
+const statusTabCount = byId<HTMLSpanElement>("status-tab-count");
+const canvasTabDot = byId<HTMLSpanElement>("canvas-tab-dot");
+
+const todosLoading = byId<HTMLDivElement>("todos-loading");
+const todosSections = byId<HTMLDivElement>("todos-sections");
+const doneAccordion = byId<HTMLElement>("done-accordion");
+const doneToggle = byId<HTMLButtonElement>("done-toggle");
+const doneBody = byId<HTMLDivElement>("done-body");
+const doneSummary = byId<HTMLSpanElement>("done-summary");
+const doneList = byId<HTMLUListElement>("done-list");
+
+const statusLoading = byId<HTMLDivElement>("status-loading");
+const statusContent = byId<HTMLDivElement>("status-content");
+const engineCard = byId<HTMLElement>("engine-card");
+const engineGrid = byId<HTMLDivElement>("engine-grid");
+const engineQuota = byId<HTMLDivElement>("engine-quota");
+const engineQuotaList = byId<HTMLDivElement>("engine-quota-list");
+const engineQuotaEmpty = byId<HTMLParagraphElement>("engine-quota-empty");
+const voiceCard = byId<HTMLElement>("voice-card");
+const voiceGrid = byId<HTMLDivElement>("voice-grid");
+const voiceQuotaList = byId<HTMLDivElement>("voice-quota-list");
+const voiceQuotaEmpty = byId<HTMLParagraphElement>("voice-quota-empty");
+const activeCount = byId<HTMLSpanElement>("active-count");
+const activeList = byId<HTMLUListElement>("active-list");
+const workersCount = byId<HTMLSpanElement>("workers-count");
+const workersList = byId<HTMLUListElement>("workers-list");
+const tasksCount = byId<HTMLSpanElement>("tasks-count");
+const tasksList = byId<HTMLUListElement>("tasks-list");
+const connectorsCount = byId<HTMLSpanElement>("connectors-count");
+const connectorsList = byId<HTMLUListElement>("connectors-list");
+const recentAccordion = byId<HTMLElement>("recent-accordion");
+const recentToggle = byId<HTMLButtonElement>("recent-toggle");
+const recentBody = byId<HTMLDivElement>("recent-body");
+const recentSummary = byId<HTMLSpanElement>("recent-summary");
+const recentList = byId<HTMLUListElement>("recent-list");
+
+const canvasLoading = byId<HTMLDivElement>("canvas-loading");
+const canvasEmpty = byId<HTMLElement>("canvas-empty");
+const canvasFrame = byId<HTMLIFrameElement>("canvas-frame");
+
+const CANVAS_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">`;
+const CANVAS_HEIGHT_MSG_TYPE = "rachel-canvas-height";
+const CANVAS_MEASURE_MSG_TYPE = "rachel-canvas-measure";
+const CANVAS_HEIGHT_SCRIPT = `<script>(()=>{let l=0;const p=()=>{const d=document.documentElement,b=document.body;if(!d||!b||d.clientWidth===0)return;const h=Math.ceil(Math.max(d.offsetHeight,b.offsetHeight,b.scrollHeight));if(h>0&&h!==l){l=h;parent.postMessage({type:"${CANVAS_HEIGHT_MSG_TYPE}",height:h},"*");}};const s=()=>requestAnimationFrame(p);window.addEventListener("load",s);window.addEventListener("resize",s);window.addEventListener("message",(e)=>{if(e.data&&e.data.type==="${CANVAS_MEASURE_MSG_TYPE}"){l=0;s();}});const b=()=>typeof ResizeObserver==="function"&&document.body&&(() =>{const r=new ResizeObserver(s);r.observe(document.documentElement);r.observe(document.body);})();if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",()=>{b();s();},{once:true});}else{b();s();}})();</script>`;
+const HTML_OPEN_TAG_RE = /<html\b([^>]*)>/i;
+const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
+const BODY_CLOSE_TAG_RE = /<\/body>/i;
+const HTML_CLOSE_TAG_RE = /<\/html>/i;
+const DATA_THEME_ATTR_RE = /\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+
+let loadedCanvasRevision: string | null = null;
+let loadedCanvasHtml: string | null = null;
+let canvasFetchSeq = 0;
+
+function appendCanvasScript(doc: string): string {
+  if (BODY_CLOSE_TAG_RE.test(doc)) {
+    return doc.replace(BODY_CLOSE_TAG_RE, (closeTag) => `${CANVAS_HEIGHT_SCRIPT}${closeTag}`);
+  }
+  if (HTML_CLOSE_TAG_RE.test(doc)) {
+    return doc.replace(HTML_CLOSE_TAG_RE, (closeTag) => `${CANVAS_HEIGHT_SCRIPT}${closeTag}`);
+  }
+  return `${doc}${CANVAS_HEIGHT_SCRIPT}`;
+}
+
+function buildCanvasSrcdoc(rawHtml: string, theme: ThemeMode): string {
+  const headInjection = `${CANVAS_CSP_META}<meta name="color-scheme" content="${theme}"><style>:root{color-scheme:${theme};}html,body{height:auto;min-height:0;overflow:hidden;}</style>`;
+  if (!HTML_OPEN_TAG_RE.test(rawHtml)) {
+    return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${headInjection}</head><body>${rawHtml}${CANVAS_HEIGHT_SCRIPT}</body></html>`;
+  }
+  const themed = rawHtml.replace(HTML_OPEN_TAG_RE, (_match, attrs: string) => {
+    const cleaned = attrs.replace(DATA_THEME_ATTR_RE, "");
+    return `<html${cleaned} data-theme="${theme}">`;
+  });
+  const withHead = HEAD_OPEN_TAG_RE.test(themed)
+    ? themed.replace(HEAD_OPEN_TAG_RE, (headTag) => `${headTag}${headInjection}`)
+    : themed.replace(HTML_OPEN_TAG_RE, (htmlTag) => `${htmlTag}<head>${headInjection}</head>`);
+  return appendCanvasScript(withHead);
+}
+
+function requestCanvasMeasure(): void {
+  if (loadedCanvasHtml === null) return;
+  window.requestAnimationFrame(() => {
+    canvasFrame.contentWindow?.postMessage({ type: CANVAS_MEASURE_MSG_TYPE }, "*");
+  });
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== canvasFrame.contentWindow || event.origin !== "null") return;
+  const payload = event.data as { type?: unknown; height?: unknown } | null;
+  if (!payload || typeof payload !== "object") return;
+  if (payload.type !== CANVAS_HEIGHT_MSG_TYPE) return;
+  if (typeof payload.height !== "number" || !Number.isFinite(payload.height)) return;
+  const clamped = Math.max(320, Math.min(20_000, Math.ceil(payload.height)));
+  canvasFrame.style.blockSize = `${clamped}px`;
+});
+
+function syncCanvasTheme(): void {
+  if (loadedCanvasHtml === null) return;
+  canvasFrame.srcdoc = buildCanvasSrcdoc(loadedCanvasHtml, getCurrentTheme());
+}
 
 function syncTelegramChrome(): void {
   if (!tg) return;
@@ -90,6 +221,7 @@ function syncTelegramChrome(): void {
   } catch {
     /* Unsupported Telegram client version. */
   }
+  syncCanvasTheme();
 }
 
 if (tg) {
@@ -98,65 +230,13 @@ if (tg) {
   syncTelegramChrome();
   tg.onEvent?.("themeChanged", syncTelegramChrome);
 } else {
-  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
   const onMediaChange = () => {
-    document.documentElement.style.colorScheme = darkQuery.matches ? "dark" : "light";
+    document.documentElement.style.colorScheme = darkMediaQuery.matches ? "dark" : "light";
+    syncCanvasTheme();
   };
   onMediaChange();
-  darkQuery.addEventListener("change", onMediaChange);
+  darkMediaQuery.addEventListener("change", onMediaChange);
 }
-
-function byId<T extends HTMLElement>(id: string): T {
-  const element = document.getElementById(id);
-  if (!element) throw new Error(`Missing element #${id}`);
-  return element as T;
-}
-
-const livePill = byId<HTMLSpanElement>("live-pill");
-const liveLabel = byId<HTMLSpanElement>("live-label");
-const banner = byId<HTMLDivElement>("banner");
-const footerMeta = byId<HTMLSpanElement>("footer-meta");
-
-const tabTodos = byId<HTMLButtonElement>("tab-todos");
-const tabStatus = byId<HTMLButtonElement>("tab-status");
-const panelTodos = byId<HTMLDivElement>("panel-todos");
-const panelStatus = byId<HTMLDivElement>("panel-status");
-const todosTabCount = byId<HTMLSpanElement>("todos-tab-count");
-const statusTabCount = byId<HTMLSpanElement>("status-tab-count");
-
-const todosLoading = byId<HTMLDivElement>("todos-loading");
-const todosSections = byId<HTMLDivElement>("todos-sections");
-const doneAccordion = byId<HTMLElement>("done-accordion");
-const doneToggle = byId<HTMLButtonElement>("done-toggle");
-const doneBody = byId<HTMLDivElement>("done-body");
-const doneSummary = byId<HTMLSpanElement>("done-summary");
-const doneList = byId<HTMLUListElement>("done-list");
-
-const statusLoading = byId<HTMLDivElement>("status-loading");
-const statusContent = byId<HTMLDivElement>("status-content");
-const effortPill = byId<HTMLSpanElement>("effort-pill");
-const engineGrid = byId<HTMLDivElement>("engine-grid");
-const voiceCard = byId<HTMLElement>("voice-card");
-const voicePill = byId<HTMLSpanElement>("voice-pill");
-const voiceBody = byId<HTMLDivElement>("voice-body");
-const voiceRemainingVal = byId<HTMLSpanElement>("voice-remaining-val");
-const voiceRatio = byId<HTMLSpanElement>("voice-ratio");
-const voiceProgress = byId<HTMLProgressElement>("voice-progress");
-const voiceEmpty = byId<HTMLParagraphElement>("voice-empty");
-const voiceGrid = byId<HTMLDivElement>("voice-grid");
-const activeCount = byId<HTMLSpanElement>("active-count");
-const activeList = byId<HTMLUListElement>("active-list");
-const workersCount = byId<HTMLSpanElement>("workers-count");
-const workersList = byId<HTMLUListElement>("workers-list");
-const tasksCount = byId<HTMLSpanElement>("tasks-count");
-const tasksList = byId<HTMLUListElement>("tasks-list");
-const connectorsCount = byId<HTMLSpanElement>("connectors-count");
-const connectorsList = byId<HTMLUListElement>("connectors-list");
-const recentAccordion = byId<HTMLElement>("recent-accordion");
-const recentToggle = byId<HTMLButtonElement>("recent-toggle");
-const recentBody = byId<HTMLDivElement>("recent-body");
-const recentSummary = byId<HTMLSpanElement>("recent-summary");
-const recentList = byId<HTMLUListElement>("recent-list");
 
 function bindDisclosure(button: HTMLButtonElement, body: HTMLDivElement): void {
   const setOpen = (open: boolean) => {
@@ -180,6 +260,7 @@ bindDisclosure(recentToggle, recentBody);
 
 const tabs: { id: TabId; button: HTMLButtonElement; panel: HTMLDivElement }[] = [
   { id: "todos", button: tabTodos, panel: panelTodos },
+  { id: "canvas", button: tabCanvas, panel: panelCanvas },
   { id: "status", button: tabStatus, panel: panelStatus },
 ];
 
@@ -188,6 +269,7 @@ let activeTab: TabId = "todos";
 function selectTab(nextId: TabId, options: { focus?: boolean; haptic?: boolean } = {}): void {
   const changed = nextId !== activeTab;
   activeTab = nextId;
+  document.body.classList.toggle("canvas-active", nextId === "canvas");
 
   for (const entry of tabs) {
     const selected = entry.id === nextId;
@@ -214,6 +296,9 @@ function selectTab(nextId: TabId, options: { focus?: boolean; haptic?: boolean }
   }
   if (changed && options.haptic) {
     tg?.HapticFeedback?.selectionChanged();
+  }
+  if (nextId === "canvas") {
+    requestCanvasMeasure();
   }
 }
 
@@ -256,8 +341,11 @@ function showBanner(message: string | null): void {
 }
 
 const INLINE_MD_TOKEN_RE = /(\*\*[\s\S]+?\*\*|`[^`]+`|\*[^*\n]+\*)/g;
-const TIER_SPLIT_RE = /[_\s-]+/;
 const LINE_SPLIT_RE = /\r?\n/;
+const TRAILING_DOT_ZERO_RE = /\.0$/;
+const CLAUDE_OR_GPT_MODEL_RE = /claude|gpt|codex/i;
+const CLAUDE_OR_GPT_GROUP_RE = /claude|gpt/i;
+const GEMINI_GROUP_RE = /gemini/i;
 
 function appendInlineMarkdown(parent: Node, text: string): void {
   let lastIndex = 0;
@@ -295,86 +383,127 @@ function renderRichInline(text: string): DocumentFragment {
   return fragment;
 }
 
-function formatClock(timestamp: number, timeZone?: string): string {
+const ROME_TZ = "Europe/Rome";
+
+const romeDayFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: ROME_TZ,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const utcDayFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "UTC",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const romeClockFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: ROME_TZ,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const romeMonthDayFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: ROME_TZ,
+  month: "short",
+  day: "numeric",
+});
+
+function formatClock(timestamp: number, timeZone = ROME_TZ): string {
   try {
-    return new Intl.DateTimeFormat("it-IT", {
+    return new Intl.DateTimeFormat("en-GB", {
       hour: "2-digit",
       minute: "2-digit",
-      ...(timeZone ? { timeZone } : {}),
+      hourCycle: "h23",
+      timeZone,
     }).format(new Date(timestamp));
   } catch {
     return "";
   }
 }
 
-function formatDateTime(timestamp: number, timeZone?: string): string {
+function formatDateTime(timestamp: number, timeZone = ROME_TZ): string {
   try {
-    return new Intl.DateTimeFormat("it-IT", {
+    const datePart = new Intl.DateTimeFormat("en-US", {
       weekday: "short",
-      day: "2-digit",
       month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      ...(timeZone ? { timeZone } : {}),
+      day: "numeric",
+      timeZone,
     }).format(new Date(timestamp));
+    return `${datePart}, ${formatClock(timestamp, timeZone)}`;
   } catch {
-    return new Date(timestamp).toLocaleString("it-IT");
+    return new Date(timestamp).toLocaleString("en-US");
   }
 }
 
-function formatResetDate(timestamp: number | null): string {
-  if (!timestamp) return "n/d";
+function nextCalendarDayKey(dayKey: string): string {
+  const noonUtc = Date.parse(`${dayKey}T12:00:00Z`);
+  if (!Number.isFinite(noonUtc)) return "";
+  return utcDayFormatter.format(new Date(noonUtc + 86_400_000));
+}
+
+function formatQuotaReset(timestamp: number | null): string {
+  if (!timestamp) return "";
   try {
-    return new Intl.DateTimeFormat("it-IT", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      timeZone: "Europe/Rome",
-    }).format(new Date(timestamp));
+    const targetDate = new Date(timestamp);
+    const clock = romeClockFormatter.format(targetDate);
+    const todayKey = romeDayFormatter.format(new Date());
+    const targetKey = romeDayFormatter.format(targetDate);
+    if (targetKey === todayKey) return `Resets today ${clock}`;
+    if (targetKey === nextCalendarDayKey(todayKey)) return `Resets tomorrow ${clock}`;
+    return `Resets ${romeMonthDayFormatter.format(targetDate)}, ${clock}`;
   } catch {
-    return new Date(timestamp).toLocaleDateString("it-IT");
+    return "";
   }
 }
 
-const numberFormatter = new Intl.NumberFormat("it-IT");
-
-function formatCount(value: number): string {
-  return numberFormatter.format(value);
+function formatCompactLeft(remaining: number, limit: number): string {
+  if (limit <= 0) return "Credits";
+  if (remaining >= 1_000) {
+    const compact = (remaining / 1_000).toFixed(1).replace(TRAILING_DOT_ZERO_RE, "");
+    return `${compact}k left`;
+  }
+  return `${Math.max(0, Math.round(remaining))} left`;
 }
 
-function formatTierLabel(tier: string): string {
-  if (!tier) return "n/d";
-  return tier
-    .split(TIER_SPLIT_RE)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+function remainingQuotaTone(remainingPercent: number): "ok" | "warn" | "err" {
+  if (remainingPercent <= 10) return "err";
+  if (remainingPercent <= 30) return "warn";
+  return "ok";
 }
 
-function quotaTone(percentUsed: number): "" | "warn" | "err" {
-  if (percentUsed >= 95) return "err";
-  if (percentUsed >= 80) return "warn";
-  return "";
+function windowSortOrder(windowName: string): number {
+  if (windowName === "5h") return 0;
+  if (windowName === "weekly") return 1;
+  return 2;
+}
+
+function formatWindowLabel(windowName: string, fallbackName: string): string {
+  if (windowName === "5h") return "5-hour";
+  if (windowName === "weekly") return "Weekly";
+  return fallbackName;
 }
 
 function stateBadge(state: string): { label: string; tone: string } {
   switch (state) {
     case "running":
-      return { label: "In corso", tone: "accent" };
+      return { label: "Running", tone: "accent" };
     case "queued":
-      return { label: "In coda", tone: "warn" };
+      return { label: "Queued", tone: "warn" };
     case "steering":
     case "pending_message":
-      return { label: "Aggiornamento", tone: "warn" };
+      return { label: "Updating", tone: "warn" };
     case "succeeded":
-      return { label: "Completato", tone: "ok" };
+      return { label: "Done", tone: "ok" };
     case "failed":
-      return { label: "Errore", tone: "err" };
+      return { label: "Failed", tone: "err" };
     case "interrupted":
-      return { label: "Interrotto", tone: "warn" };
+      return { label: "Interrupted", tone: "warn" };
     case "cancelled":
-      return { label: "Annullato", tone: "" };
+      return { label: "Cancelled", tone: "" };
     default:
       return { label: state, tone: "" };
   }
@@ -383,13 +512,13 @@ function stateBadge(state: string): { label: string; tone: string } {
 function connectorBadge(state: ConnectorSummary["state"]): { label: string; tone: string } {
   switch (state) {
     case "connected":
-      return { label: "Connesso", tone: "ok" };
+      return { label: "Connected", tone: "ok" };
     case "pending":
-      return { label: "In attesa", tone: "warn" };
+      return { label: "Pending", tone: "warn" };
     case "disabled":
-      return { label: "Spento", tone: "" };
+      return { label: "Disabled", tone: "" };
     default:
-      return { label: "Da attivare", tone: "" };
+      return { label: "Setup", tone: "" };
   }
 }
 
@@ -437,8 +566,8 @@ function createStatusRow(
 let hasRendered = false;
 let lastTodosJson = "";
 let todoRenderSeq = 0;
-let lastEffort = "";
 const lastEngineValues = new Map<string, string>();
+let lastAntigravityKey = "";
 let lastVoiceKey = "";
 const lastVoiceCells = new Map<string, string>();
 let lastActiveJson = "";
@@ -819,7 +948,7 @@ async function reconcileVisibleTodoSections(
     if (!existingEmpty || todosSections.children.length !== 1) {
       const empty = document.createElement("div");
       empty.className = "empty-box";
-      empty.textContent = "Nessun to-do aperto";
+      empty.textContent = "No open to-dos";
       todosSections.replaceChildren(empty);
     }
     return { stillCurrent: true, changed: false };
@@ -871,7 +1000,7 @@ async function renderRecentDone(
     return { stillCurrent: true, changed: false };
   }
   doneAccordion.hidden = false;
-  doneSummary.textContent = `Completati di recente (${recentDone.length})`;
+  doneSummary.textContent = `Recently completed (${recentDone.length})`;
   const doneRes = await reconcileKeyedList({
     list: doneList,
     items: recentDone.map((item) => ({ key: item, hash: item, data: item })),
@@ -945,8 +1074,8 @@ function renderRunItem(run: RunSummary): HTMLLIElement {
       ? "Chat"
       : "Task";
   const timeText = run.startedAt
-    ? `avviato ${formatClock(run.startedAt)}`
-    : `creato ${formatClock(run.createdAt)}`;
+    ? `started ${formatClock(run.startedAt)}`
+    : `created ${formatClock(run.createdAt)}`;
   const subtitle = `${run.activity} (${timeText})`;
   return createStatusRow(`${prefix} #${run.id}`, subtitle, stateBadge(run.state));
 }
@@ -954,17 +1083,17 @@ function renderRunItem(run: RunSummary): HTMLLIElement {
 function renderWorkerItem(worker: WorkerSummary): HTMLLIElement {
   const badge =
     worker.stopped && worker.state !== "succeeded"
-      ? { label: "Fermato", tone: "" }
+      ? { label: "Stopped", tone: "" }
       : stateBadge(worker.state);
-  const parts = [`turni ${worker.turns}/${worker.maxTurns}`];
+  const parts = [`turns ${worker.turns}/${worker.maxTurns}`];
   if (worker.activity && worker.activity !== worker.state) parts.push(worker.activity);
   return createStatusRow(worker.name, parts.join(" · "), badge);
 }
 
 function renderTaskItem(task: TaskSummary): HTMLLIElement {
-  const schedule = task.cron ? `${task.cron} (${task.timezone})` : "Una tantum";
+  const schedule = task.cron ? `${task.cron} (${task.timezone})` : "One-off";
   const next = formatDateTime(task.nextRun, task.timezone);
-  return createStatusRow(task.name, `Prossimo: ${next} · ${schedule}`, {
+  return createStatusRow(task.name, `Next: ${next} · ${schedule}`, {
     label: task.type,
     tone: "accent",
   });
@@ -1046,43 +1175,158 @@ function syncMetaGrid(
   return changed;
 }
 
+interface QuotaRowSpec {
+  label: string;
+  resetText: string;
+  remainingPercent: number;
+  ariaLabel: string;
+}
+
+function createQuotaRow(spec: QuotaRowSpec): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "quota-row";
+
+  const meta = document.createElement("div");
+  meta.className = "quota-row-meta";
+
+  const left = document.createElement("div");
+  left.className = "quota-row-left";
+
+  const labelEl = document.createElement("span");
+  labelEl.className = "quota-label";
+  labelEl.textContent = spec.label;
+  left.appendChild(labelEl);
+
+  if (spec.resetText) {
+    const resetEl = document.createElement("span");
+    resetEl.className = "quota-reset";
+    resetEl.textContent = spec.resetText;
+    left.appendChild(resetEl);
+  }
+
+  const clamped = Math.min(100, Math.max(0, spec.remainingPercent));
+  const pctRounded = Math.round(clamped);
+  const tone = remainingQuotaTone(clamped);
+  const pctEl = document.createElement("span");
+  pctEl.className = `quota-pct ${tone}`;
+  pctEl.textContent = `${pctRounded}%`;
+
+  meta.append(left, pctEl);
+
+  const progress = document.createElement("progress");
+  progress.className = `quota-bar ${tone}`;
+  progress.max = 100;
+  progress.value = clamped;
+  progress.setAttribute("aria-label", spec.ariaLabel);
+  progress.setAttribute(
+    "aria-valuetext",
+    spec.resetText ? `${pctRounded}% remaining (${spec.resetText})` : `${pctRounded}% remaining`,
+  );
+
+  row.append(meta, progress);
+  return row;
+}
+
+function createAntigravityBucketRow(
+  groupName: string,
+  bucket: AntigravityQuotaBucketSummary,
+): HTMLDivElement {
+  const winLabel = formatWindowLabel(bucket.window, bucket.name);
+  return createQuotaRow({
+    label: winLabel,
+    resetText: formatQuotaReset(bucket.resetAt),
+    remainingPercent: bucket.remainingPercent,
+    ariaLabel: `${groupName} ${winLabel}`,
+  });
+}
+
+function selectActiveQuotaGroup(
+  groups: AntigravityQuotaGroupSummary[],
+  model: string,
+): AntigravityQuotaGroupSummary | null {
+  if (groups.length === 0) return null;
+  const matcher = CLAUDE_OR_GPT_MODEL_RE.test(model) ? CLAUDE_OR_GPT_GROUP_RE : GEMINI_GROUP_RE;
+  return groups.find((group) => matcher.test(group.name)) ?? groups[0] ?? null;
+}
+
+function renderEngineQuotaSection(
+  provider: string,
+  model: string,
+  quota: AntigravityQuotaStatus | null,
+  isLiveUpdate: boolean,
+): boolean {
+  if (provider !== "antigravity") {
+    engineQuota.hidden = true;
+    lastAntigravityKey = "";
+    return false;
+  }
+
+  engineQuota.hidden = false;
+  const activeGroup = selectActiveQuotaGroup(quota?.groups ?? [], model);
+  const key = JSON.stringify(activeGroup);
+  if (key === lastAntigravityKey) return false;
+  const hadPrev = lastAntigravityKey !== "";
+  lastAntigravityKey = key;
+
+  if (!activeGroup || activeGroup.buckets.length === 0) {
+    engineQuotaList.hidden = true;
+    engineQuotaList.replaceChildren();
+    engineQuotaEmpty.hidden = false;
+    engineQuotaEmpty.textContent = "Antigravity quota is temporarily unavailable";
+  } else {
+    const ordered = [...activeGroup.buckets].sort(
+      (a, b) => windowSortOrder(a.window) - windowSortOrder(b.window),
+    );
+    engineQuotaEmpty.hidden = true;
+    engineQuotaList.hidden = false;
+    engineQuotaList.replaceChildren(
+      ...ordered.map((bucket) => createAntigravityBucketRow(activeGroup.name, bucket)),
+    );
+  }
+
+  if (isLiveUpdate && hadPrev) {
+    triggerFlash(engineCard);
+    return true;
+  }
+  return false;
+}
+
 function renderVoiceSection(voice: VoiceStatus, isLiveUpdate: boolean): boolean {
-  const voiceKey = JSON.stringify({ model: voice.model, quota: voice.quota });
+  const voiceKey = JSON.stringify({
+    provider: voice.provider,
+    model: voice.model,
+    quota: voice.quota,
+  });
   if (voiceKey === lastVoiceKey) return false;
   const hadPrev = lastVoiceKey !== "";
   lastVoiceKey = voiceKey;
 
-  const { quota } = voice;
-  if (quota) {
-    const tone = quotaTone(quota.percentUsed);
-    const pctRounded = Math.round(quota.percentUsed);
-    voicePill.className = tone ? `pill ${tone}` : "pill ok";
-    voicePill.textContent = `${pctRounded}% usati`;
-    voiceRemainingVal.textContent = formatCount(quota.remaining);
-    voiceRatio.textContent = `${formatCount(quota.used)} / ${formatCount(quota.limit)}`;
-    voiceProgress.max = Math.max(quota.limit, 1);
-    voiceProgress.value = Math.min(quota.used, Math.max(quota.limit, 1));
-    voiceProgress.className = tone ? `quota-bar ${tone}` : "quota-bar";
-    voiceProgress.setAttribute(
-      "aria-valuetext",
-      `${formatCount(quota.used)} di ${formatCount(quota.limit)} crediti usati (${pctRounded}%)`,
-    );
-    voiceBody.hidden = false;
-    voiceEmpty.hidden = true;
-  } else {
-    voicePill.className = "pill";
-    voicePill.textContent = "Non disponibile";
-    voiceBody.hidden = true;
-    voiceEmpty.hidden = false;
-    voiceEmpty.textContent = "Saldo ElevenLabs non disponibile al momento";
-  }
-
   const cells = [
-    { key: "model", label: "Modello", value: voice.model },
-    { key: "tier", label: "Piano", value: quota ? formatTierLabel(quota.tier) : "n/d" },
-    { key: "reset", label: "Reset", value: quota ? formatResetDate(quota.nextResetAt) : "n/d" },
+    { key: "provider", label: "Provider", value: voice.provider },
+    { key: "model", label: "Model", value: voice.model },
   ];
   const cellsChanged = syncMetaGrid(voiceGrid, cells, lastVoiceCells, isLiveUpdate);
+
+  const { quota } = voice;
+  if (quota) {
+    const remainingPercent = quota.limit > 0 ? (quota.remaining / quota.limit) * 100 : 0;
+    voiceQuotaEmpty.hidden = true;
+    voiceQuotaList.hidden = false;
+    voiceQuotaList.replaceChildren(
+      createQuotaRow({
+        label: formatCompactLeft(quota.remaining, quota.limit),
+        resetText: formatQuotaReset(quota.nextResetAt),
+        remainingPercent,
+        ariaLabel: `Voice ${voice.provider} remaining credits`,
+      }),
+    );
+  } else {
+    voiceQuotaList.hidden = true;
+    voiceQuotaList.replaceChildren();
+    voiceQuotaEmpty.hidden = false;
+    voiceQuotaEmpty.textContent = "ElevenLabs quota is temporarily unavailable";
+  }
+
   if (isLiveUpdate && hadPrev) {
     triggerFlash(voiceCard);
     return true;
@@ -1123,7 +1367,7 @@ function enqueueStatusListJobs(
           hash: `${run.state}|${run.activity}|${run.startedAt ?? ""}`,
           data: run,
         })),
-        emptyText: "Nessun lavoro attivo in questo momento",
+        emptyText: "No active runs right now",
         isLiveUpdate,
         createRow: renderRunItem,
         exitClass: (key) => (succeededRecentRunIds.has(key) ? "live-exit-done" : "live-exit"),
@@ -1143,7 +1387,7 @@ function enqueueStatusListJobs(
           hash: `${worker.name}|${worker.state}|${worker.activity}|${worker.turns}/${worker.maxTurns}|${worker.stopped}`,
           data: worker,
         })),
-        emptyText: "Nessun worker attivo in questo momento",
+        emptyText: "No active workers right now",
         isLiveUpdate,
         createRow: renderWorkerItem,
         exitClass: (key) => (succeededRecentWorkerIds.has(key) ? "live-exit-done" : "live-exit"),
@@ -1163,7 +1407,7 @@ function enqueueStatusListJobs(
           hash: `${task.name}|${task.type}|${task.cron ?? ""}|${task.timezone}|${task.nextRun}`,
           data: task,
         })),
-        emptyText: "Nessuno schedule attivo",
+        emptyText: "No active schedules",
         isLiveUpdate,
         createRow: renderTaskItem,
       }).then((res) => res.changed),
@@ -1182,7 +1426,7 @@ function enqueueStatusListJobs(
           hash: `${connector.type}|${connector.state}|${connector.detail}`,
           data: connector,
         })),
-        emptyText: "Nessun connettore configurato",
+        emptyText: "No connectors configured",
         isLiveUpdate,
         createRow: renderConnectorItem,
       }).then((res) => res.changed),
@@ -1205,7 +1449,7 @@ function enqueueRecentRunsJob(
     return null;
   }
   recentAccordion.hidden = false;
-  recentSummary.textContent = `Ultimi turni (${recentRuns.length})`;
+  recentSummary.textContent = `Recent Runs (${recentRuns.length})`;
   return reconcileKeyedList({
     list: recentList,
     items: recentRuns.map((run) => ({
@@ -1231,27 +1475,18 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
   if (activeTotal > 0) statusTabCount.textContent = String(activeTotal);
 
   let anyChanged = false;
-  if (status.effort !== lastEffort) {
-    const prev = lastEffort;
-    lastEffort = status.effort;
-    effortPill.textContent = `Effort: ${status.effort}`;
-    if (isLiveUpdate && prev !== "") {
-      triggerFlash(effortPill);
-      anyChanged = true;
-    }
-  }
-
   const connectedCount = status.connectors.filter((item) => item.state === "connected").length;
+  const modelLabel = status.effort ? `${status.model} ${status.effort}` : status.model;
   const cells = [
     { key: "provider", label: "Provider", value: status.provider },
-    { key: "model", label: "Modello", value: status.model },
-    {
-      key: "connectors",
-      label: "Connettori",
-      value: `${connectedCount}/${status.connectors.length}`,
-    },
+    { key: "model", label: "Model", value: modelLabel },
   ];
   if (syncMetaGrid(engineGrid, cells, lastEngineValues, isLiveUpdate)) anyChanged = true;
+  if (
+    renderEngineQuotaSection(status.provider, status.model, status.antigravityQuota, isLiveUpdate)
+  ) {
+    anyChanged = true;
+  }
   if (renderVoiceSection(status.voice, isLiveUpdate)) anyChanged = true;
 
   const jobs = enqueueStatusListJobs(status, connectedCount, isLiveUpdate);
@@ -1268,18 +1503,88 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
   return anyChanged;
 }
 
+function clearCanvasStage(): boolean {
+  const hadCanvas = loadedCanvasRevision !== null;
+  canvasFetchSeq += 1;
+  loadedCanvasRevision = null;
+  loadedCanvasHtml = null;
+  canvasTabDot.hidden = true;
+  canvasFrame.hidden = true;
+  canvasEmpty.hidden = false;
+  canvasFrame.removeAttribute("srcdoc");
+  canvasFrame.style.removeProperty("block-size");
+  return hadCanvas;
+}
+
+async function fetchAndRenderCanvas(isLiveUpdate: boolean): Promise<boolean> {
+  const initData = tg?.initData ?? "";
+  if (!initData) return false;
+  const seq = ++canvasFetchSeq;
+
+  try {
+    const response = await fetch("/api/canvas", {
+      method: "GET",
+      headers: { "X-Telegram-Init-Data": initData },
+      cache: "no-store",
+    });
+    if (seq !== canvasFetchSeq || !response.ok) return false;
+    const payload = (await response.json()) as CanvasPayload;
+    if (seq !== canvasFetchSeq) return false;
+    if (!(payload.canvas && payload.html !== null)) {
+      return clearCanvasStage();
+    }
+    loadedCanvasRevision = payload.canvas.revision;
+    loadedCanvasHtml = payload.html;
+    canvasTabDot.hidden = false;
+    canvasEmpty.hidden = true;
+    canvasFrame.hidden = false;
+    canvasFrame.title = payload.canvas.title || "Rachel Canvas";
+    canvasFrame.srcdoc = buildCanvasSrcdoc(payload.html, getCurrentTheme());
+    if (activeTab === "canvas") requestCanvasMeasure();
+    if (isLiveUpdate && activeTab !== "canvas") {
+      triggerFlash(tabCanvas);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function renderCanvas(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
+  canvasLoading.hidden = true;
+  if (!snapshot.canvas) {
+    const cleared = clearCanvasStage();
+    if (isLiveUpdate && cleared && activeTab !== "canvas") {
+      triggerFlash(tabCanvas);
+    }
+    return cleared;
+  }
+
+  canvasTabDot.hidden = false;
+  canvasEmpty.hidden = true;
+  canvasFrame.hidden = false;
+  canvasFrame.title = snapshot.canvas.title || "Rachel Canvas";
+
+  if (snapshot.canvas.revision === loadedCanvasRevision) return false;
+  return await fetchAndRenderCanvas(isLiveUpdate);
+}
+
 function renderSnapshot(snapshot: HubSnapshot): void {
   showBanner(null);
   const isLiveUpdate = hasRendered;
   hasRendered = true;
-  Promise.all([renderStatus(snapshot, isLiveUpdate), renderTodos(snapshot, isLiveUpdate)])
-    .then(([statusChanged, todosChanged]) => {
-      if (isLiveUpdate && (todosChanged || statusChanged)) pulseHaptic();
+  Promise.all([
+    renderStatus(snapshot, isLiveUpdate),
+    renderTodos(snapshot, isLiveUpdate),
+    renderCanvas(snapshot, isLiveUpdate),
+  ])
+    .then(([statusChanged, todosChanged, canvasChanged]) => {
+      if (isLiveUpdate && (todosChanged || statusChanged || canvasChanged)) pulseHaptic();
     })
     .catch(() => undefined);
   const parts: string[] = [];
   const syncedClock = formatClock(snapshot.generatedAt);
-  if (syncedClock) parts.push(`sync ${syncedClock}`);
+  if (syncedClock) parts.push(`Updated ${syncedClock}`);
   if (snapshot.todos.lastUpdated) parts.push(`To-Do ${snapshot.todos.lastUpdated}`);
   footerMeta.textContent = parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
 }
@@ -1316,7 +1621,7 @@ function startStream(): void {
 function scheduleReconnect(): void {
   if (document.visibilityState === "hidden") return;
   if (reconnectTimer !== null) return;
-  setConnectionState("connecting", "Riconnessione...");
+  setConnectionState("connecting", "Reconnecting...");
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = null;
     startStream();
@@ -1358,18 +1663,23 @@ async function consumeSseStream(
   }
 }
 
+function hideAllLoaders(): void {
+  todosLoading.hidden = true;
+  statusLoading.hidden = true;
+  canvasLoading.hidden = true;
+}
+
 async function connectStream(): Promise<void> {
   stopStream();
   const initData = tg?.initData ?? "";
   if (!initData) {
-    setConnectionState("error", "Non autorizzato");
-    todosLoading.hidden = true;
-    statusLoading.hidden = true;
-    showBanner("Apri Rachel Hub direttamente dalla chat Telegram di Rachel.");
+    setConnectionState("error", "Unauthorized");
+    hideAllLoaders();
+    showBanner("Open Rachel Hub directly from Rachel's Telegram chat.");
     return;
   }
 
-  setConnectionState("connecting", "Connessione...");
+  setConnectionState("connecting", "Connecting...");
   const controller = new AbortController();
   streamAbort = controller;
 
@@ -1397,10 +1707,9 @@ async function connectStream(): Promise<void> {
 
     if (response.status === 401 || response.status === 403) {
       clearStaleTimer();
-      setConnectionState("error", "Accesso negato");
-      todosLoading.hidden = true;
-      statusLoading.hidden = true;
-      showBanner("Sessione Telegram non valida o scaduta. Riapri Rachel Hub dalla chat.");
+      setConnectionState("error", "Access denied");
+      hideAllLoaders();
+      showBanner("Telegram session is invalid or expired. Reopen Rachel Hub from chat.");
       return;
     }
 

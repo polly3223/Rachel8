@@ -66,10 +66,42 @@ export interface VoiceStatus {
   fetchedAt: number | null;
 }
 
+export interface AntigravityQuotaBucketSummary {
+  id: string;
+  name: string;
+  window: string;
+  remainingPercent: number;
+  resetAt: number | null;
+}
+
+export interface AntigravityQuotaGroupSummary {
+  name: string;
+  buckets: AntigravityQuotaBucketSummary[];
+}
+
+export interface AntigravityQuotaStatus {
+  groups: AntigravityQuotaGroupSummary[];
+  fetchedAt: number | null;
+}
+
+export interface CanvasSummary {
+  title: string;
+  subtitle: string;
+  updatedAt: number;
+  sizeBytes: number;
+  revision: string;
+}
+
+export interface CanvasPayload {
+  canvas: CanvasSummary | null;
+  html: string | null;
+}
+
 export interface HubStatus {
   provider: string;
   model: string;
   effort: string;
+  antigravityQuota: AntigravityQuotaStatus | null;
   voice: VoiceStatus;
   activeRuns: RunSummary[];
   recentRuns: RunSummary[];
@@ -81,5 +113,6 @@ export interface HubStatus {
 export interface HubSnapshot {
   todos: TodoData;
   status: HubStatus;
+  canvas: CanvasSummary | null;
   generatedAt: number;
 }

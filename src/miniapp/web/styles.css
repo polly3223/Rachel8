@@ -212,7 +212,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   appearance: none;
   border: none;
   background: transparent;
@@ -220,7 +220,7 @@ body {
   font: inherit;
   font-size: 14px;
   font-weight: 600;
-  padding: 12px 14px 13px;
+  padding: 12px 12px 13px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -250,6 +250,14 @@ body {
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted) 16%, transparent);
   color: var(--muted);
+}
+
+.tab-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
 }
 
 [role="tab"][aria-selected="true"] .tab-count,
@@ -418,6 +426,10 @@ body {
   background: var(--line);
 }
 
+.meta-grid.twin-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .meta-cell {
   background: var(--surface);
   padding: 10px 12px;
@@ -443,46 +455,6 @@ body {
   white-space: nowrap;
 }
 
-.voice-body {
-  padding: 12px 14px 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.voice-summary {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.voice-remaining {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.voice-num {
-  font-size: 19px;
-  font-weight: 700;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-
-.voice-unit {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.voice-ratio {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .quota-bar {
   appearance: none;
   display: block;
@@ -494,6 +466,10 @@ body {
   --progress-bar-fill: var(--accent);
   border-radius: var(--progress-bar-radius);
   background: color-mix(in srgb, var(--muted) 18%, transparent);
+}
+
+.quota-bar.ok {
+  --progress-bar-fill: var(--ok);
 }
 
 .quota-bar.warn {
@@ -530,8 +506,135 @@ body {
   }
 }
 
-.voice-grid {
+.quota-section {
   border-top: 1px solid var(--line);
+  padding: 12px 14px 13px;
+}
+
+.quota-empty {
+  padding: 0;
+}
+
+.quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quota-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quota-row-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quota-row-left {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+}
+
+.quota-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.quota-reset {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.quota-pct {
+  flex: 0 0 auto;
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.quota-pct.ok {
+  color: var(--ok);
+}
+
+.quota-pct.warn {
+  color: var(--warn);
+}
+
+.quota-pct.err {
+  color: var(--err);
+}
+
+.canvas-panel-body {
+  padding: 0;
+}
+
+.canvas-empty-card {
+  margin: 14px;
+  padding: 36px 20px;
+  text-align: center;
+}
+
+.canvas-empty-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-inline-size: 290px;
+  margin: 0 auto;
+}
+
+.canvas-empty-icon {
+  inline-size: 44px;
+  block-size: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  margin-block-end: 2px;
+}
+
+.canvas-empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.canvas-empty-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.canvas-frame {
+  display: block;
+  inline-size: 100%;
+  block-size: 420px;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+@media (min-width: 720px) {
+  body.canvas-active .container {
+    max-inline-size: 980px;
+  }
 }
 
 .status-row {
@@ -808,8 +911,18 @@ body {
   color: var(--muted);
 }
 
+@media (max-width: 420px) {
+  [role="tab"] {
+    padding: 12px 10px 13px;
+  }
+}
+
 @media (max-width: 390px) {
   .meta-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .meta-cell:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
