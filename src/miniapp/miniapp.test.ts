@@ -450,6 +450,7 @@ describe("createMiniAppServer", () => {
     expect(cssText).toContain(".quota-bar.ok");
     expect(cssText).toContain(".canvas-frame");
     expect(cssText).toContain("flex: 1 0 auto");
+    expect(cssText).toContain("scrollbar-gutter: stable");
     expect(jsRes.status).toBe(200);
     const jsText = await jsRes.text();
     expect(jsText).toContain("/api/events");

@@ -20,8 +20,6 @@
   --fallback-warn-dark: #fbbf24;
   --fallback-err-light: #b91c1c;
   --fallback-err-dark: #f87171;
-  --fallback-scroll-track-light: #e5e7eb;
-  --fallback-scroll-track-dark: #1f2937;
   --fallback-scroll-thumb-light: #6b7280;
   --fallback-scroll-thumb-dark: #8b949e;
 
@@ -34,7 +32,7 @@
   --ok: var(--fallback-ok-light);
   --warn: var(--fallback-warn-light);
   --err: var(--fallback-err-light);
-  --scroll-track: var(--fallback-scroll-track-light);
+  --scroll-track: transparent;
   --scroll-thumb: var(--fallback-scroll-thumb-light);
 
   @media (prefers-color-scheme: dark) {
@@ -47,7 +45,6 @@
     --ok: var(--fallback-ok-dark);
     --warn: var(--fallback-warn-dark);
     --err: var(--fallback-err-dark);
-    --scroll-track: var(--fallback-scroll-track-dark);
     --scroll-thumb: var(--fallback-scroll-thumb-dark);
   }
 
@@ -61,10 +58,6 @@
     --ok: light-dark(var(--fallback-ok-light), var(--fallback-ok-dark));
     --warn: light-dark(var(--fallback-warn-light), var(--fallback-warn-dark));
     --err: light-dark(var(--fallback-err-light), var(--fallback-err-dark));
-    --scroll-track: light-dark(
-      var(--fallback-scroll-track-light),
-      var(--fallback-scroll-track-dark)
-    );
     --scroll-thumb: light-dark(
       var(--fallback-scroll-thumb-light),
       var(--fallback-scroll-thumb-dark)
@@ -80,12 +73,17 @@
   --radius: 14px;
 
   accent-color: var(--accent);
+  scrollbar-width: thin;
   scrollbar-color: var(--scroll-thumb) var(--scroll-track);
 }
 
 @supports not (scrollbar-color: auto) {
   :root {
     scrollbar-width: auto;
+  }
+
+  html {
+    overflow-y: scroll;
   }
 
   ::-webkit-scrollbar {
@@ -114,10 +112,17 @@ html {
   padding: 0;
   block-size: 100%;
   background: var(--bg);
+  scrollbar-gutter: stable;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   touch-action: pan-y;
   overscroll-behavior: none;
+}
+
+@supports not (scrollbar-gutter: stable) {
+  html {
+    overflow-y: scroll;
+  }
 }
 
 body {
