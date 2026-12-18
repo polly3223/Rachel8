@@ -1,12 +1,15 @@
 import { env } from "../config/env.ts";
-import { WorkStore } from "../lib/work-store.ts";
+import { WorkStore, migrateLegacyDb } from "../lib/work-store.ts";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 let store: WorkStore | undefined;
 export function getStore(): WorkStore {
   if (store) return store;
-  const candidate = new WorkStore(join(env.SHARED_FOLDER_PATH, "rachel-memory", "tasks.db"));
+  const memDir = join(env.SHARED_FOLDER_PATH, "rachel-memory");
+  const dbPath = join(memDir, "rachel.db");
+  migrateLegacyDb(dbPath, join(memDir, "tasks.db"));
+  const candidate = new WorkStore(dbPath);
   try {
     candidate.db.transaction(() => {
       for (const provider of ["codex", "claude"]) {

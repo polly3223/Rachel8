@@ -49,7 +49,7 @@ Store everything in `profile.md` (see template below). Then schedule recurring a
 
 Use the task scheduler to create recurring content proposals:
 ```bash
-sqlite3 $SHARED_FOLDER_PATH/rachel-memory/tasks.db "INSERT INTO tasks (name, type, schedule, data, next_run) VALUES (
+sqlite3 $SHARED_FOLDER_PATH/rachel-memory/rachel.db "INSERT INTO tasks (name, type, schedule, data, next_run) VALUES (
   'social-media-content-cycle',
   'agent',
   '0 9 * * 1,4',
@@ -200,7 +200,7 @@ Coaching nudges are triggered by:
 3. **Standalone coaching tasks** — schedule a daily or 2x-weekly "content coaching check" agent task:
 
 ```bash
-sqlite3 $SHARED_FOLDER_PATH/rachel-memory/tasks.db "INSERT INTO tasks (name, type, schedule, data, next_run) VALUES (
+sqlite3 $SHARED_FOLDER_PATH/rachel-memory/rachel.db "INSERT INTO tasks (name, type, schedule, data, next_run) VALUES (
   'content-coaching-check',
   'agent',
   '0 8 * * *',

@@ -192,9 +192,9 @@ export async function createMiniAppServer(
     }
 
     addFiles(join(options.sharedDir, "rachel-memory"), [
-      "tasks.db",
-      "tasks.db-wal",
-      "tasks.db-shm",
+      "rachel.db",
+      "rachel.db-wal",
+      "rachel.db-shm",
       "antigravity-settings.json",
       "runtime-settings.json",
     ]);

@@ -85,4 +85,9 @@ export function stopWork(id: number): void {
 export async function shutdownRuntime(): Promise<void> {
   shutdownAI();
   await runner?.shutdown();
+  try {
+    getStore().db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    /* Best-effort WAL flush on shutdown; startup recovery handles unclean exits. */
+  }
 }

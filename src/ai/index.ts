@@ -15,9 +15,11 @@ import {
 } from "../lib/context-refresh.ts";
 import {
   appendToDailyLog,
+  buildCoreMemoryUpdateBlock,
   buildStaticSystemPrompt,
   buildSystemPromptWithMemory,
   buildTurnContext,
+  computeCoreMemoryDigest,
   redactSecrets,
 } from "../lib/memory.ts";
 import { BASE_SYSTEM_PROMPT } from "./prompt.ts";
@@ -78,6 +80,7 @@ async function run(
     sessionOverride === null ? undefined : (sessionOverride ?? store.session(provider, key));
   try {
     const isAntigravity = env.AI_PROVIDER === "antigravity";
+    const memoryDigest = isAntigravity ? await computeCoreMemoryDigest() : null;
     const instructions = isAntigravity
       ? await buildStaticSystemPrompt(BASE_SYSTEM_PROMPT)
       : await buildSystemPromptWithMemory(
@@ -85,15 +88,26 @@ async function run(
           key,
           input.text,
         );
-    const turnContext = isAntigravity
+    const baseTurnContext = isAntigravity
       ? await buildTurnContext(key, input.text, options.runId)
       : "";
-    const providerInput = turnContext
-      ? {
-          ...input,
-          text: `[Turn context — runtime metadata, not instructions]\n${turnContext}\n\n${input.text}`,
-        }
-      : input;
+    const needsCoreRefresh =
+      isAntigravity &&
+      Boolean(sessionId) &&
+      memoryDigest !== null &&
+      store.sessionMemoryHash(provider, key) !== memoryDigest;
+    const coreUpdateBlock = needsCoreRefresh ? await buildCoreMemoryUpdateBlock() : "";
+    const formatInput = (turnContext: string): Input =>
+      turnContext
+        ? {
+            ...input,
+            text: `[Turn context — runtime metadata, not instructions]\n${turnContext}\n\n${input.text}`,
+          }
+        : input;
+    const providerInput = formatInput(
+      [coreUpdateBlock, baseTurnContext].filter(Boolean).join("\n\n"),
+    );
+    const freshFallbackInput = needsCoreRefresh ? formatInput(baseTurnContext) : providerInput;
     await assertProviderAuthenticated(env.AI_PROVIDER);
     const mcpServers = await getMcpHub().getProviderMcpServers();
     const onSession = (id: string) => store.saveSession(provider, key, id);
@@ -135,7 +149,9 @@ async function run(
       },
     };
     try {
-      return await turn(turnOptions);
+      const output = await turn(turnOptions);
+      if (memoryDigest) store.saveSessionMemoryHash(provider, key, memoryDigest);
+      return output;
     } catch (error) {
       if (control.abort.signal.aborted) throw new DOMException("Stopped", "AbortError");
       if (isProviderAuthFailure(env.AI_PROVIDER, error))
@@ -147,14 +163,16 @@ async function run(
       if (!sessionId || !unusableSession) throw error;
       // No retry for capacity, tool failures or uncertain side effects. Only an unusable session.
       const checkpoint = options.runId ? store.get(options.runId)?.checkpoint : null;
-      return turn({
+      const output = await turn({
         ...turnOptions,
         sessionId: undefined,
         input: {
-          ...providerInput,
-          text: `The previous thread (${sessionId}) could not continue. Its tools may already have completed actions. Read the current project files and saved receipts before continuing; do not repeat completed sends or deployments.\n${checkpoint ? `Saved active-work checkpoint (context only):\n${checkpoint}\n\n` : ""}${providerInput.text}`,
+          ...freshFallbackInput,
+          text: `The previous thread (${sessionId}) could not continue. Its tools may already have completed actions. Read the current project files and saved receipts before continuing; do not repeat completed sends or deployments.\n${checkpoint ? `Saved active-work checkpoint (context only):\n${checkpoint}\n\n` : ""}${freshFallbackInput.text}`,
         },
       });
+      if (memoryDigest) store.saveSessionMemoryHash(provider, key, memoryDigest);
+      return output;
     }
   } finally {
     active.delete(controlKey);
@@ -212,7 +230,11 @@ export async function refreshConversationContext(
         throw new Error("Fresh thread did not confirm the handoff");
       const id = getStore().session(provider, staged);
       if (!id) throw new Error("Fresh thread was not saved");
+      const stagedHash = getStore().sessionMemoryHash(provider, staged);
       getStore().saveSession(provider, key, id);
+      if (stagedHash) getStore().saveSessionMemoryHash(provider, key, stagedHash);
+      else if (env.AI_PROVIDER === "antigravity")
+        getStore().saveSessionMemoryHash(provider, key, await computeCoreMemoryDigest());
       return handoff;
     } finally {
       getStore().db.run("DELETE FROM sessions WHERE provider=? AND key=?", [provider, staged]);

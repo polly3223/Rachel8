@@ -1,7 +1,9 @@
 import { describe, test, expect } from "bun:test";
-import { WorkStore, nextCron } from "./work-store.ts";
+import { WorkStore, migrateLegacyDb, nextCron } from "./work-store.ts";
 import { WorkRunner, executeShellTask } from "./tasks.ts";
 import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const fresh = () => new WorkStore(":memory:");
@@ -74,6 +76,73 @@ describe("durable work", () => {
     expect(reload.db.query("SELECT previous_id FROM sessions WHERE key='0'").get()).toEqual({
       previous_id: "thread-0",
     });
+  });
+  test("migrateLegacyDb checkpoints WAL tasks.db into rachel.db and is idempotent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rachel-migrate-"));
+    const legacyPath = join(dir, "tasks.db");
+    const targetPath = join(dir, "rachel.db");
+
+    const legacy = new WorkStore(legacyPath);
+    legacy.add("daily-check", "reminder", { message: "ping" });
+    legacy.saveSession("antigravity", "owner-chat", "sess-1");
+    // Keep a WAL write pending before closing and migrating.
+    legacy.enqueue("telegram", "owner-chat", { text: "hello" });
+
+    // Refuses to rename while another connection still holds tasks.db open.
+    expect(() => migrateLegacyDb(targetPath, legacyPath, 50)).toThrow();
+    expect(existsSync(legacyPath)).toBe(true);
+    expect(existsSync(targetPath)).toBe(false);
+
+    legacy.db.close();
+
+    expect(migrateLegacyDb(":memory:", legacyPath)).toBe(false);
+    expect(migrateLegacyDb(targetPath, legacyPath)).toBe(true);
+    expect(existsSync(targetPath)).toBe(true);
+    expect(existsSync(legacyPath)).toBe(false);
+    expect(existsSync(`${legacyPath}-wal`)).toBe(false);
+    expect(existsSync(`${legacyPath}-shm`)).toBe(false);
+    expect(statSync(targetPath).mode & 0o777).toBe(0o600);
+
+    // Second call is a strict no-op, even if another legacy file later appears.
+    expect(migrateLegacyDb(targetPath, legacyPath)).toBe(false);
+    const decoy = new Database(legacyPath);
+    decoy.exec("CREATE TABLE decoy (id INTEGER)");
+    decoy.close();
+    expect(migrateLegacyDb(targetPath, legacyPath)).toBe(false);
+
+    const migrated = new WorkStore(targetPath);
+    expect(migrated.db.query("SELECT name FROM tasks").all()).toEqual([{ name: "daily-check" }]);
+    expect(migrated.session("antigravity", "owner-chat")).toBe("sess-1");
+    expect(migrated.recent()).toHaveLength(1);
+    migrated.db.close();
+  });
+  test("sessionMemoryHash persists per session and resets when session ID changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rachel-memhash-"));
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "legacy-sessions.db");
+    // Simulate pre-upgrade DB without memory_hash column on sessions.
+    const raw = new Database(path);
+    raw.exec(
+      "CREATE TABLE sessions (provider TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, previous_id TEXT, PRIMARY KEY(provider,key)); INSERT INTO sessions VALUES('antigravity','chat-1','s1',NULL)",
+    );
+    raw.close();
+
+    const store = new WorkStore(path);
+    expect(store.sessionMemoryHash("antigravity", "chat-1")).toBeNull();
+    store.saveSessionMemoryHash("antigravity", "chat-1", "digest-a");
+    expect(store.sessionMemoryHash("antigravity", "chat-1")).toBe("digest-a");
+    // Saving the same session ID keeps the hash.
+    store.saveSession("antigravity", "chat-1", "s1");
+    expect(store.sessionMemoryHash("antigravity", "chat-1")).toBe("digest-a");
+    // Rotating to a fresh session ID clears the old hash.
+    store.saveSession("antigravity", "chat-1", "s2");
+    expect(store.sessionMemoryHash("antigravity", "chat-1")).toBeNull();
+    store.saveSessionMemoryHash("antigravity", "chat-1", "digest-b");
+    store.db.close();
+
+    const reopened = new WorkStore(path);
+    expect(reopened.sessionMemoryHash("antigravity", "chat-1")).toBe("digest-b");
+    reopened.db.close();
   });
   test("one-off work remains durable after its schedule is disabled", () => {
     const store = fresh();

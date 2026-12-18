@@ -208,7 +208,7 @@ AI replies and progress messages use Telegram's [native Rich Messages](https://c
 
 Messages are saved before Telegram intake returns. While a Codex turn runs, a new text message can steer it; `/stop` and `/status` stay responsive. Albums are grouped, quoted replies retain their context, and pictures are passed as native image inputs. `/answer <text>` answers a pending provider question.
 
-Scheduled work and owner messages share a small SQLite queue in `rachel-memory/tasks.db`. Runs preserve status, conversation IDs, checkpoints and delivery progress. `/resume <work ID>` explicitly recovers interrupted work after inspecting completed effects; it does not blindly replay actions on startup. `/retry_delivery <work ID>` retries only a saved result. Delivery is at-least-once: a network failure after Telegram accepts a message can still produce a duplicate. Failed deliveries stop after six attempts and remain visible.
+Scheduled work and owner messages share a small SQLite queue in `rachel-memory/rachel.db`. Runs preserve status, conversation IDs, checkpoints and delivery progress. `/resume <work ID>` explicitly recovers interrupted work after inspecting completed effects; it does not blindly replay actions on startup. `/retry_delivery <work ID>` retries only a saved result. Delivery is at-least-once: a network failure after Telegram accepts a message can still produce a duplicate. Failed deliveries stop after six attempts and remain visible.
 
 New cron schedules default to Europe/Rome; legacy schedules retain UTC. Use `bun run schedule` or the typed Rachel task tools to validate schedules. Existing scheduled jobs retain their direct delivery and appear as context in the next owner turn.
 

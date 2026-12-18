@@ -1,17 +1,127 @@
-import { appendFile, mkdir, readFile, writeFile, readdir } from "node:fs/promises";
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
 import { logger } from "./logger.ts";
-import { getStore } from "../ai/session-store.ts";
+import { ensureMemoryIndexSchema } from "./work-store.ts";
 import { workerBoard } from "./workers.ts";
+
+export type MemorySource = "core" | "context" | "archive" | "customer";
+export interface MemorySearchResult {
+  topic: string;
+  excerpt: string;
+  source: MemorySource;
+}
+export interface MemorySyncStats {
+  indexed: number;
+  removed: number;
+  total: number;
+}
+export interface SearchMemoryOptions {
+  db?: Database;
+  sharedDir?: string;
+  limit?: number;
+}
+
+const VALID_TOPIC = /^[a-z0-9][a-z0-9._-]{0,100}$/;
+const MAX_TOPIC_EXTRACT_CHARS = 3000;
+const MAX_STYLE_EXTRACT_CHARS = 1400;
+const MAX_EXCERPT_CHARS = 1200;
+const DRAFTING_INTENT =
+  /\b(?:bozza|scrivi|rispondi|whatsapp|email|mail|slack|draft|messaggio|risposta|reply)\b/i;
+
+const GENERIC_TOPIC_ALIASES = new Set([
+  "audio",
+  "docs",
+  "chat",
+  "cloud",
+  "mobile",
+  "usage",
+  "admin",
+  "proxy",
+  "website",
+  "legal",
+  "demo",
+  "skill",
+  "skills",
+  "research",
+  "outreach",
+  "billing",
+  "notes",
+  "status",
+  "report",
+  "test",
+  "mail",
+  "email",
+  "slack",
+  "sync",
+  "hub",
+  "api",
+  "app",
+  "bot",
+  "data",
+  "work",
+  "file",
+  "files",
+  "call",
+  "calls",
+  "tasks",
+  "memory",
+  "guide",
+  "setup",
+  "config",
+  "server",
+  "client",
+  "video",
+  "image",
+  "voice",
+  "media",
+  "agent",
+  "agents",
+  "router",
+  "network",
+  "issues",
+  "watch",
+  "export",
+  "audit",
+  "caching",
+  "scaling",
+  "trading",
+  "workout",
+  "banking",
+  "local",
+  "frontend",
+  "backend",
+  "desktop",
+  "privacy",
+  "security",
+  "support",
+  "history",
+  "overview",
+  "timeline",
+  "inbox",
+  "todos",
+]);
+
+const SOURCE_PRIORITY: Record<MemorySource, number> = {
+  core: 2.5,
+  context: 2.5,
+  customer: 2.5,
+  archive: 0,
+};
 
 const base = join(env.SHARED_FOLDER_PATH, "rachel-memory");
 const context = join(base, "context");
+const archive = join(context, "_archive");
 const core = join(base, "MEMORY.md");
+
 const topicName = (topic: string) => {
-  if (!/^[a-z0-9][a-z0-9._-]{0,100}$/.test(topic)) throw new Error("Invalid memory topic");
+  if (!VALID_TOPIC.test(topic)) throw new Error("Invalid memory topic");
   return join(context, `${topic}.md`);
 };
+
 export async function initializeMemorySystem(): Promise<void> {
   for (const dir of [base, context, join(base, "daily-logs")])
     await mkdir(dir, { recursive: true });
@@ -20,7 +130,20 @@ export async function loadCoreMemory(): Promise<string> {
   return readFile(core, "utf8").catch(() => "");
 }
 export async function loadContext(topic: string): Promise<string> {
-  return readFile(topicName(topic), "utf8").catch(() => "");
+  if (topic === "MEMORY") return loadCoreMemory();
+  if (topic.startsWith("customer:")) {
+    const slug = topic.slice("customer:".length);
+    if (!VALID_TOPIC.test(slug)) throw new Error("Invalid memory topic");
+    return readFile(join(env.SHARED_FOLDER_PATH, "customers", slug, "OVERVIEW.md"), "utf8").catch(
+      () => "",
+    );
+  }
+  const activePath = topicName(topic);
+  try {
+    return await readFile(activePath, "utf8");
+  } catch {
+    return readFile(join(archive, `${topic}.md`), "utf8").catch(() => "");
+  }
 }
 export async function saveContext(topic: string, content: string): Promise<void> {
   await writeFile(topicName(topic), content, { mode: 0o600 });
@@ -81,33 +204,431 @@ export async function memoryTopics(): Promise<string[]> {
     .map((f) => f.slice(0, -3))
     .sort();
 }
-export async function searchMemory(query: string): Promise<{ topic: string; excerpt: string }[]> {
-  const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu))].slice(0, 32);
-  if (!words.length) return [];
-  const results = [];
-  for (const topic of await memoryTopics()) {
-    const text = await loadContext(topic);
-    const lower = text.toLowerCase();
-    const name = topic.split(/[-_.]/);
-    const titleHits = words.filter(w => name.includes(w));
-    const bodyHits = words.filter(w => !name.includes(w) && lower.includes(w));
-    const hits = titleHits.length + bodyHits.length;
-    if (!hits) continue;
-    // Anchor near the subject of the question, even when the file starts with a project overview.
-    const anchor = bodyHits[0] ?? titleHits[0];
-    const index = Math.max(0, anchor ? lower.indexOf(anchor) : 0);
-    const mentions = bodyHits.reduce((n, w) => n + lower.split(w).length - 1, 0);
-    const density = mentions / Math.max(1, Math.sqrt(text.length));
-    results.push({
-      topic, hits, titleHits: titleHits.length, density,
-      exact: topic === query.trim().toLowerCase(),
-      excerpt: redactSecrets(text.slice(Math.max(0, index - 150), index + 1200)),
+
+export async function computeCoreMemoryDigest(): Promise<string> {
+  const [coreMemory, topics] = await Promise.all([loadCoreMemory(), memoryTopics()]);
+  return createHash("sha256").update(`${coreMemory}\n---\n${topics.join(",")}`).digest("hex");
+}
+
+export async function buildCoreMemoryUpdateBlock(): Promise<string> {
+  const [coreMemory, topics] = await Promise.all([loadCoreMemory(), memoryTopics()]);
+  const body = [
+    coreMemory,
+    `Available topic files (read relevant files when needed): ${topics.join(", ")}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return `[Core memory updated — refreshed MEMORY.md and active topic list]\n${body}`;
+}
+
+interface DiskMemoryFile {
+  path: string;
+  source: MemorySource;
+  topic: string;
+  mtimeMs: number;
+  size: number;
+}
+
+interface IndexedFileRow {
+  path: string;
+  source: string;
+  topic: string;
+  mtime_ms: number;
+  size: number;
+}
+
+function isFtsError(error: unknown): boolean {
+  return /fts5|malformed|corrupt|database disk image|no such table: memory_(?:fts|files)|no such column/i.test(
+    String(error),
+  );
+}
+
+function rebuildMemoryIndexTables(db: Database): void {
+  db.exec("DROP TABLE IF EXISTS memory_fts; DROP TABLE IF EXISTS memory_files;");
+  ensureMemoryIndexSchema(db);
+}
+
+async function scanMarkdownDir(
+  dir: string,
+  source: "context" | "archive",
+): Promise<DiskMemoryFile[]> {
+  const names = await readdir(dir).catch(() => []);
+  const entries = await Promise.all(
+    names
+      .filter((name) => name.endsWith(".md"))
+      .map(async (name): Promise<DiskMemoryFile | null> => {
+        const path = join(dir, name);
+        const info = await stat(path).catch(() => null);
+        if (!info?.isFile()) return null;
+        return {
+          path,
+          source,
+          topic: name.slice(0, -3),
+          mtimeMs: Math.trunc(info.mtimeMs),
+          size: info.size,
+        };
+      }),
+  );
+  return entries.filter((entry): entry is DiskMemoryFile => entry !== null);
+}
+
+async function scanCustomerOverviews(customersDir: string): Promise<DiskMemoryFile[]> {
+  const entries = await readdir(customersDir, { withFileTypes: true }).catch(() => []);
+  const found = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && VALID_TOPIC.test(entry.name))
+      .map(async (entry): Promise<DiskMemoryFile | null> => {
+        const path = join(customersDir, entry.name, "OVERVIEW.md");
+        const info = await stat(path).catch(() => null);
+        if (!info?.isFile()) return null;
+        return {
+          path,
+          source: "customer",
+          topic: `customer:${entry.name}`,
+          mtimeMs: Math.trunc(info.mtimeMs),
+          size: info.size,
+        };
+      }),
+  );
+  return found.filter((item): item is DiskMemoryFile => item !== null);
+}
+
+async function scanDiskMemoryFiles(sharedDir: string): Promise<DiskMemoryFile[]> {
+  const memDir = join(sharedDir, "rachel-memory");
+  const corePath = join(memDir, "MEMORY.md");
+  const [coreInfo, contextFiles, archiveFiles, customerFiles] = await Promise.all([
+    stat(corePath).catch(() => null),
+    scanMarkdownDir(join(memDir, "context"), "context"),
+    scanMarkdownDir(join(memDir, "context", "_archive"), "archive"),
+    scanCustomerOverviews(join(sharedDir, "customers")),
+  ]);
+  const files: DiskMemoryFile[] = [];
+  if (coreInfo?.isFile()) {
+    files.push({
+      path: corePath,
+      source: "core",
+      topic: "MEMORY",
+      mtimeMs: Math.trunc(coreInfo.mtimeMs),
+      size: coreInfo.size,
     });
   }
-  return results.sort((a, b) => Number(b.exact) - Number(a.exact) || b.hits - a.hits ||
-    b.titleHits - a.titleHits || b.density - a.density || a.topic.localeCompare(b.topic))
-    .slice(0, 8).map(({ topic, excerpt }) => ({ topic, excerpt }));
+  files.push(...contextFiles, ...archiveFiles, ...customerFiles);
+  return files;
 }
+
+async function applyMemoryIndexSync(db: Database, sharedDir: string): Promise<MemorySyncStats> {
+  ensureMemoryIndexSchema(db);
+  const diskFiles = await scanDiskMemoryFiles(sharedDir);
+  let existingRows = db
+    .query("SELECT path, source, topic, mtime_ms, size FROM memory_files")
+    .all() as IndexedFileRow[];
+  const ftsCount =
+    (db.query("SELECT COUNT(*) AS n FROM memory_fts").get() as { n: number } | null)?.n ?? 0;
+  if (ftsCount !== existingRows.length) {
+    rebuildMemoryIndexTables(db);
+    existingRows = [];
+  }
+  const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
+  const seenPaths = new Set<string>();
+  const toUpsert: DiskMemoryFile[] = [];
+
+  for (const file of diskFiles) {
+    seenPaths.add(file.path);
+    const existing = existingByPath.get(file.path);
+    if (
+      !existing ||
+      existing.mtime_ms !== file.mtimeMs ||
+      existing.size !== file.size ||
+      existing.source !== file.source ||
+      existing.topic !== file.topic
+    ) {
+      toUpsert.push(file);
+    }
+  }
+
+  const toDelete = existingRows
+    .filter((row) => !seenPaths.has(row.path))
+    .map((row) => row.path);
+
+  if (toUpsert.length === 0 && toDelete.length === 0) {
+    return { indexed: 0, removed: 0, total: diskFiles.length };
+  }
+
+  const loaded = await Promise.all(
+    toUpsert.map(async (file) => ({
+      file,
+      body: await readFile(file.path, "utf8").catch(() => null),
+    })),
+  );
+
+  const now = Date.now();
+  const deleteFileStmt = db.query("DELETE FROM memory_files WHERE path = ?");
+  const deleteFtsStmt = db.query("DELETE FROM memory_fts WHERE path = ?");
+  const insertFtsStmt = db.query(
+    "INSERT INTO memory_fts(topic, body, path, source) VALUES (?, ?, ?, ?)",
+  );
+  const upsertFileStmt = db.query(
+    `INSERT INTO memory_files(path, source, topic, mtime_ms, size, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(path) DO UPDATE SET
+       source=excluded.source,
+       topic=excluded.topic,
+       mtime_ms=excluded.mtime_ms,
+       size=excluded.size,
+       updated_at=excluded.updated_at`,
+  );
+
+  let indexed = 0;
+  let removed = toDelete.length;
+  db.transaction(() => {
+    for (const path of toDelete) {
+      deleteFtsStmt.run(path);
+      deleteFileStmt.run(path);
+    }
+    for (const { file, body } of loaded) {
+      deleteFtsStmt.run(file.path);
+      if (body === null) {
+        deleteFileStmt.run(file.path);
+        removed++;
+        continue;
+      }
+      insertFtsStmt.run(file.topic, body, file.path, file.source);
+      upsertFileStmt.run(file.path, file.source, file.topic, file.mtimeMs, file.size, now);
+      indexed++;
+    }
+  }).immediate();
+
+  return { indexed, removed, total: diskFiles.length };
+}
+
+export async function syncMemoryIndex(
+  db: Database = getStore().db,
+  sharedDir: string = env.SHARED_FOLDER_PATH,
+): Promise<MemorySyncStats> {
+  try {
+    return await applyMemoryIndexSync(db, sharedDir);
+  } catch (error) {
+    if (!isFtsError(error)) throw error;
+    logger.warn("Rebuilding corrupted memory index tables", { error: String(error) });
+    rebuildMemoryIndexTables(db);
+    return await applyMemoryIndexSync(db, sharedDir);
+  }
+}
+
+function toFtsTerm(token: string): string {
+  return token.length >= 5 && !/^\d+$/.test(token) ? `"${token}"*` : `"${token}"`;
+}
+
+function buildAnchoredExcerpt(
+  topic: string,
+  body: string,
+  tokens: string[],
+  fallbackSnippet: string,
+): string {
+  const lower = body.toLowerCase();
+  const topicSegments = new Set(topic.toLowerCase().split(/[-_.:/]+/));
+  const bodyPreferred = tokens.filter((t) => !topicSegments.has(t));
+  let anchor = -1;
+  for (const token of [...bodyPreferred, ...tokens]) {
+    const idx = lower.indexOf(token);
+    if (idx !== -1) {
+      anchor = idx;
+      break;
+    }
+  }
+  if (anchor === -1 && fallbackSnippet) {
+    return redactSecrets(fallbackSnippet).slice(0, MAX_EXCERPT_CHARS);
+  }
+  const start = anchor === -1 ? 0 : Math.max(0, anchor - 150);
+  return redactSecrets(body.slice(start, start + MAX_EXCERPT_CHARS)).slice(0, MAX_EXCERPT_CHARS);
+}
+
+interface FtsCandidateRow {
+  topic: string;
+  path: string;
+  source: MemorySource;
+  rank: number;
+  mtime_ms: number;
+}
+
+async function runMemorySearch(
+  db: Database,
+  sharedDir: string,
+  tokens: string[],
+  normalizedQuery: string,
+  limit: number,
+): Promise<MemorySearchResult[]> {
+  await syncMemoryIndex(db, sharedDir);
+  const ftsTerms = tokens.map(toFtsTerm);
+  const orMatch = ftsTerms.join(" OR ");
+  const candidateLimit = Math.max(limit * 6, 48);
+
+  const candidates = db
+    .query(
+      `SELECT f.topic, f.path, f.source, bm25(memory_fts, 4.0, 1.0) AS rank, m.mtime_ms
+       FROM memory_fts f
+       JOIN memory_files m ON m.path = f.path
+       WHERE memory_fts MATCH ?
+       ORDER BY rank ASC
+       LIMIT ?`,
+    )
+    .all(orMatch, candidateLimit) as FtsCandidateRow[];
+
+  if (!candidates.length) return [];
+
+  const allTermPaths = new Set<string>();
+  if (tokens.length >= 2) {
+    const andRows = db
+      .query("SELECT path FROM memory_fts WHERE memory_fts MATCH ? LIMIT ?")
+      .all(ftsTerms.join(" AND "), candidateLimit) as { path: string }[];
+    for (const row of andRows) allTermPaths.add(row.path);
+  }
+
+  const now = Date.now();
+  const slugQuery = normalizedQuery.replace(/\s+/g, "-");
+  const scored = candidates
+    .map((row) => {
+      const topicLower = row.topic.toLowerCase();
+      const segments = topicLower.split(/[-_.:/]+/);
+      const topicTokenHits = tokens.filter((t) =>
+        segments.some((seg) => seg === t || (t.length >= 5 && seg.startsWith(t))),
+      ).length;
+      const exactBoost =
+        topicLower === normalizedQuery ||
+        topicLower === slugQuery ||
+        topicLower === `customer:${slugQuery}`
+          ? 12
+          : 0;
+      const allTermsBoost = allTermPaths.has(row.path) ? 6 : 0;
+      const bm25Score = Math.min(20, Math.max(0, -row.rank));
+      const sourceBoost = SOURCE_PRIORITY[row.source] ?? 0;
+      const ageDays = Math.max(0, (now - row.mtime_ms) / 86_400_000);
+      const recencyBoost = 1.5 / (1 + ageDays / 30);
+      const score =
+        bm25Score + exactBoost + topicTokenHits * 3 + allTermsBoost + sourceBoost + recencyBoost;
+      return { row, score };
+    })
+    .sort((a, b) => b.score - a.score || a.row.topic.localeCompare(b.row.topic));
+
+  const winners: FtsCandidateRow[] = [];
+  const seenTopics = new Set<string>();
+  for (const { row } of scored) {
+    if (seenTopics.has(row.topic)) continue;
+    seenTopics.add(row.topic);
+    winners.push(row);
+    if (winners.length >= limit) break;
+  }
+
+  const bodyStmt = db.query("SELECT body FROM memory_fts WHERE path = ? LIMIT 1");
+  const snippetStmt = db.query(
+    "SELECT snippet(memory_fts, 1, '', '', '...', 64) AS snip FROM memory_fts WHERE path = ? AND memory_fts MATCH ? LIMIT 1",
+  );
+
+  return winners.map((row) => {
+    const bodyRow = bodyStmt.get(row.path) as { body: string } | null;
+    const body = bodyRow?.body ?? "";
+    const snipRow = snippetStmt.get(row.path, orMatch) as { snip: string } | null;
+    return {
+      topic: row.topic,
+      excerpt: buildAnchoredExcerpt(row.topic, body, tokens, snipRow?.snip ?? ""),
+      source: row.source,
+    };
+  });
+}
+
+export async function searchMemory(
+  query: string,
+  opts: SearchMemoryOptions = {},
+): Promise<MemorySearchResult[]> {
+  const normalizedQuery = query.trim().toLowerCase();
+  const tokens = [...new Set(normalizedQuery.match(/[\p{L}\p{N}]{2,}/gu) ?? [])].slice(0, 16);
+  if (!tokens.length) return [];
+  const db = opts.db ?? getStore().db;
+  const sharedDir = opts.sharedDir ?? env.SHARED_FOLDER_PATH;
+  const limit = Math.max(1, opts.limit ?? 8);
+  try {
+    return await runMemorySearch(db, sharedDir, tokens, normalizedQuery, limit);
+  } catch (error) {
+    if (!isFtsError(error)) throw error;
+    logger.warn("Rebuilding corrupted memory FTS index during search", { error: String(error) });
+    rebuildMemoryIndexTables(db);
+    return await runMemorySearch(db, sharedDir, tokens, normalizedQuery, limit);
+  }
+}
+
+function cleanQueryForContext(query: string): string {
+  return query
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        !/^\s*(?:Attachment saved at:|Native (?:audio|video) attachment\b|Video attachment\b|Photo saved at:|Document saved at:|File saved at:|Automatic transcription failed;)/i.test(
+          line,
+        ),
+    )
+    .map((line) =>
+      line
+        .replace(
+          /^\s*(?:Quoted message \(context\):\s*)?\d{2}\/\d{2}\s+\d{2}:\d{2}\s+[^\[]*\[Telegram message \d+\]\s*/i,
+          "",
+        )
+        .replace(/^\s*Audio transcript(?:\s*\([^)]*\))?:\s*/i, "")
+        .replace(/https?:\/\/\S+/gi, " ")
+        .replace(/(^|[\s(["'])(?:\/[A-Za-z0-9._-]+){2,}/g, "$1 "),
+    )
+    .join("\n")
+    .trim();
+}
+
+function formatTopicExtract(text: string, maxChars = MAX_TOPIC_EXTRACT_CHARS): string {
+  const safe = redactSecrets(text);
+  if (safe.length <= maxChars) return safe;
+  const marker = "\n[...]\n";
+  const headLen = Math.min(1000, Math.floor((maxChars - marker.length) * 0.35));
+  const tailLen = maxChars - marker.length - headLen;
+  return `${safe.slice(0, headLen)}${marker}${safe.slice(-tailLen)}`;
+}
+
+function extractWritingStyleSnippet(
+  text: string,
+  cleanedQuery: string,
+  maxChars = MAX_STYLE_EXTRACT_CHARS,
+): string {
+  const safe = redactSecrets(text);
+  const mediumPattern = /\bwhatsapp\b/i.test(cleanedQuery)
+    ? /\bwhatsapp\b/i
+    : /\b(?:email|mail)\b/i.test(cleanedQuery)
+      ? /\be?mail\b/i
+      : /\bslack\b/i.test(cleanedQuery)
+        ? /\bslack\b/i
+        : null;
+  if (!mediumPattern) return safe.slice(0, maxChars);
+
+  const sections = safe.split(/(?=^##\s)/m).filter((section) => section.startsWith("## "));
+  const mediumSections = sections.filter((section) =>
+    mediumPattern.test(section.split("\n", 1)[0] ?? ""),
+  );
+  if (!mediumSections.length) return safe.slice(0, maxChars);
+
+  const coreSections = sections.filter(
+    (section) =>
+      !mediumSections.includes(section) &&
+      /\b(?:global|baseline|core|rules?|anti-?patterns?)\b/i.test(
+        section.split("\n", 1)[0] ?? "",
+      ),
+  );
+  const mediumBudget = coreSections.length ? Math.floor(maxChars * 0.65) : maxChars;
+  const perMedium = Math.floor(mediumBudget / mediumSections.length);
+  const mediumPart = mediumSections
+    .map((section) => section.trim().slice(0, perMedium).trimEnd())
+    .join("\n\n");
+  const remaining = maxChars - mediumPart.length - 2;
+  const corePart =
+    coreSections.length && remaining > 120
+      ? coreSections.join("\n").trim().slice(0, remaining).trimEnd()
+      : "";
+  return [corePart, mediumPart].filter(Boolean).join("\n\n").slice(0, maxChars);
+}
+
 function selectPromptWorkers(key: string): { entries: unknown[]; total: number } {
   const all = workerBoard(getStore(), key) as {
     state?: string;
@@ -141,19 +662,55 @@ export async function buildTurnContext(
   runId?: number,
 ): Promise<string> {
   const topics = await memoryTopics();
-  const terms = new Set(query.toLowerCase().match(/[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)*/gu));
-  const selected = topics.filter(topic => key.endsWith(`:${topic}`));
-  selected.push(...topics.filter(topic => terms.has(topic) && !selected.includes(topic)));
-  // A customer or project may be mentioned without its topic prefix.
+  const cleanedQuery = cleanQueryForContext(query);
+  const terms = new Set(cleanedQuery.toLowerCase().match(/[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)*/gu));
+  const selected = topics.filter((topic) => key.endsWith(`:${topic}`));
+  selected.push(...topics.filter((topic) => terms.has(topic) && !selected.includes(topic)));
+
+  const aliasCounts = new Map<string, number>();
   for (const topic of topics) {
-    const alias = topic.slice(topic.indexOf("-") + 1);
-    if (alias.length >= 4 && terms.has(alias) && !selected.includes(topic)) selected.push(topic);
+    const dash = topic.indexOf("-");
+    if (dash === -1) continue;
+    const alias = topic.slice(dash + 1);
+    aliasCounts.set(alias, (aliasCounts.get(alias) ?? 0) + 1);
   }
+  // A customer or project may be mentioned without its prefix only when the suffix is specific and unambiguous.
+  for (const topic of topics) {
+    const dash = topic.indexOf("-");
+    if (dash === -1) continue;
+    const alias = topic.slice(dash + 1);
+    if (
+      alias.length >= 5 &&
+      !GENERIC_TOPIC_ALIASES.has(alias) &&
+      aliasCounts.get(alias) === 1 &&
+      terms.has(alias) &&
+      !selected.includes(topic)
+    ) {
+      selected.push(topic);
+    }
+  }
+
+  const chosenTopics = selected.slice(0, 2);
   const extracts = await Promise.all(
-    selected.slice(0, 2).map(
-      async (topic) => `${topic}:\n${redactSecrets((await loadContext(topic)).slice(0, 7000))}`,
+    chosenTopics.map(
+      async (topic) => `${topic}:\n${formatTopicExtract(await loadContext(topic))}`,
     ),
   );
+
+  if (DRAFTING_INTENT.test(cleanedQuery)) {
+    const styleTopic = topics.find(
+      (topic) => topic === "writing-style" || topic.endsWith("-writing-style"),
+    );
+    if (styleTopic && !chosenTopics.includes(styleTopic)) {
+      const styleText = await loadContext(styleTopic);
+      if (styleText) {
+        extracts.push(
+          `${styleTopic}:\n${extractWritingStyleSnippet(styleText, cleanedQuery)}`,
+        );
+      }
+    }
+  }
+
   const reports =
     key.startsWith("scheduled:") || key === "-1" || key === "legacy"
       ? []

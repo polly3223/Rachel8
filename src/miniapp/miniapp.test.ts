@@ -307,7 +307,7 @@ describe("createMiniAppServer", () => {
     await reader.cancel().catch(() => {});
   });
 
-  test("watches tasks.db/settings/connectors via fs.watch and broadcasts multi-client changes without losing updates", async () => {
+  test("watches rachel.db/settings/connectors via fs.watch and broadcasts multi-client changes without losing updates", async () => {
     const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-live-"));
     cleanupPaths.push(dir);
     const memDir = join(dir, "rachel-memory");
@@ -317,7 +317,7 @@ describe("createMiniAppServer", () => {
     await writeFile(todosPath, "Last updated: 2026-12-04\n\n## Ops\n- [ ] Base\n", "utf8");
     await setReasoningEffort(dir, "xhigh", "antigravity");
 
-    const dbPath = join(memDir, "tasks.db");
+    const dbPath = join(memDir, "rachel.db");
     const store = new WorkStore(dbPath);
     stores.push(store);
     // Second independent connection simulates external MCP rachel_tasks subprocess writes

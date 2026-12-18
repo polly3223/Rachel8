@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { Cron } from "croner";
 import { z } from "zod";
@@ -67,6 +67,53 @@ export function nextCron(pattern: string, timezone: string, after = Date.now()):
   return next.getTime();
 }
 
+export function ensureMemoryIndexSchema(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_files (
+      path TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      mtime_ms INTEGER NOT NULL,
+      size INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+      topic,
+      body,
+      path UNINDEXED,
+      source UNINDEXED,
+      tokenize='unicode61 remove_diacritics 2'
+    );
+  `);
+}
+
+export function migrateLegacyDb(
+  targetPath: string,
+  legacyPath: string,
+  busyTimeoutMs = 5000,
+): boolean {
+  if (targetPath === ":memory:" || existsSync(targetPath) || !existsSync(legacyPath)) return false;
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const db = new Database(legacyPath);
+  try {
+    db.exec(`PRAGMA busy_timeout=${Math.max(0, Math.trunc(busyTimeoutMs))}`);
+    const checkpoint = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy?: number } | null;
+    if (checkpoint?.busy) throw new Error(`Legacy database is busy: ${legacyPath}`);
+    // Switching WAL -> DELETE acquires an exclusive lock across all open connections (including idle readers),
+    // preventing a CLI subprocess from renaming tasks.db out from under a still-running service process.
+    const mode = db.query("PRAGMA journal_mode=DELETE").get() as { journal_mode?: string } | null;
+    if (mode?.journal_mode?.toLowerCase() !== "delete")
+      throw new Error(`Legacy database is still open: ${legacyPath}`);
+  } finally {
+    db.close();
+  }
+  renameSync(legacyPath, targetPath);
+  chmodSync(targetPath, 0o600);
+  rmSync(`${legacyPath}-wal`, { force: true });
+  rmSync(`${legacyPath}-shm`, { force: true });
+  return true;
+}
+
 /** One durable queue for scheduled work and Telegram intake; delivery never reruns work. */
 export class WorkStore {
   readonly db: Database;
@@ -104,17 +151,21 @@ export class WorkStore {
       CREATE TABLE IF NOT EXISTS telegram_updates (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS delivery_receipts (run_id INTEGER NOT NULL, part INTEGER NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(run_id,part));
       CREATE TABLE IF NOT EXISTS sessions (provider TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL,
-        previous_id TEXT, PRIMARY KEY(provider,key));
+        previous_id TEXT, memory_hash TEXT, PRIMARY KEY(provider,key));
       CREATE TABLE IF NOT EXISTS workers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
         chief_key TEXT NOT NULL, parent_run INTEGER NOT NULL, prompt TEXT NOT NULL,
         max_turns INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0, UNIQUE(chief_key,name));
       CREATE TABLE IF NOT EXISTS worker_reports (run_id INTEGER PRIMARY KEY, review_run INTEGER NOT NULL);`);
+    ensureMemoryIndexSchema(this.db);
     const columns = this.db.query("PRAGMA table_info(tasks)").all() as { name: string }[];
     // Legacy expressions were UTC. New schedules use the owner's zone.
     if (!columns.some((c) => c.name === "timezone"))
       this.db.exec("ALTER TABLE tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");
     const runColumns = this.db.query("PRAGMA table_info(runs)").all() as { name: string }[];
     if (!runColumns.some((c) => c.name === "worker_id")) this.db.exec("ALTER TABLE runs ADD COLUMN worker_id INTEGER");
+    const sessionColumns = this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[];
+    if (!sessionColumns.some((c) => c.name === "memory_hash"))
+      this.db.exec("ALTER TABLE sessions ADD COLUMN memory_hash TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_worker ON runs(worker_id,id)");
   }
   add(
@@ -315,8 +366,26 @@ export class WorkStore {
   saveSession(provider: string, key: string, id: string): void {
     this.db.run(
       `INSERT INTO sessions(provider,key,id) VALUES(?,?,?) ON CONFLICT(provider,key) DO UPDATE SET
-      previous_id=CASE WHEN id<>excluded.id THEN id ELSE previous_id END,id=excluded.id`,
+      previous_id=CASE WHEN id<>excluded.id THEN id ELSE previous_id END,
+      memory_hash=CASE WHEN id<>excluded.id THEN NULL ELSE memory_hash END,
+      id=excluded.id`,
       [provider, key, id],
     );
+  }
+  sessionMemoryHash(provider: string, key: string): string | null {
+    return (
+      (
+        this.db
+          .query("SELECT memory_hash FROM sessions WHERE provider=? AND key=?")
+          .get(provider, key) as { memory_hash: string | null } | null
+      )?.memory_hash ?? null
+    );
+  }
+  saveSessionMemoryHash(provider: string, key: string, hash: string): void {
+    this.db.run("UPDATE sessions SET memory_hash=? WHERE provider=? AND key=?", [
+      hash,
+      provider,
+      key,
+    ]);
   }
 }
