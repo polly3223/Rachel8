@@ -461,6 +461,7 @@ describe("createMiniAppServer", () => {
     expect(jsText).toContain("engine-quota");
     expect(jsText).toContain("voice-quota-list");
     expect(jsText).toContain("rachel-canvas-height");
+    expect(jsText).toContain("rachel-hub:seen-canvas-rev");
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
     expect((await fetch(`${base}/api/canvas`)).status).toBe(401);

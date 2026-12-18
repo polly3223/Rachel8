@@ -143,6 +143,7 @@ const canvasFrame = byId<HTMLIFrameElement>("canvas-frame");
 const CANVAS_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">`;
 const CANVAS_HEIGHT_MSG_TYPE = "rachel-canvas-height";
 const CANVAS_MEASURE_MSG_TYPE = "rachel-canvas-measure";
+const SEEN_CANVAS_REV_KEY = "rachel-hub:seen-canvas-rev";
 const CANVAS_HEIGHT_SCRIPT = `<script>(()=>{let l=0;const p=()=>{const d=document.documentElement,b=document.body;if(!d||!b||d.clientWidth===0)return;const h=Math.ceil(Math.max(d.offsetHeight,b.offsetHeight,b.scrollHeight));if(h>0&&h!==l){l=h;parent.postMessage({type:"${CANVAS_HEIGHT_MSG_TYPE}",height:h},"*");}};const s=()=>requestAnimationFrame(p);window.addEventListener("load",s);window.addEventListener("resize",s);window.addEventListener("message",(e)=>{if(e.data&&e.data.type==="${CANVAS_MEASURE_MSG_TYPE}"){l=0;s();}});const b=()=>typeof ResizeObserver==="function"&&document.body&&(() =>{const r=new ResizeObserver(s);r.observe(document.documentElement);r.observe(document.body);})();if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",()=>{b();s();},{once:true});}else{b();s();}})();</script>`;
 const HTML_OPEN_TAG_RE = /<html\b([^>]*)>/i;
 const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
@@ -150,9 +151,42 @@ const BODY_CLOSE_TAG_RE = /<\/body>/i;
 const HTML_CLOSE_TAG_RE = /<\/html>/i;
 const DATA_THEME_ATTR_RE = /\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 
+function readSeenCanvasRevision(): string | null {
+  try {
+    const value = window.localStorage.getItem(SEEN_CANVAS_REV_KEY);
+    return value && value.trim().length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSeenCanvasRevision(revision: string): void {
+  try {
+    window.localStorage.setItem(SEEN_CANVAS_REV_KEY, revision);
+  } catch {
+    // Ignore restricted WebView storage contexts
+  }
+}
+
+let latestCanvasRevision: string | null = null;
 let loadedCanvasRevision: string | null = null;
 let loadedCanvasHtml: string | null = null;
+let seenCanvasRevision: string | null = readSeenCanvasRevision();
 let canvasFetchSeq = 0;
+
+function markCanvasSeen(): void {
+  if (!latestCanvasRevision || seenCanvasRevision === latestCanvasRevision) return;
+  seenCanvasRevision = latestCanvasRevision;
+  writeSeenCanvasRevision(latestCanvasRevision);
+}
+
+function syncCanvasUnreadDot(): void {
+  if (activeTab === "canvas") {
+    markCanvasSeen();
+  }
+  canvasTabDot.hidden =
+    latestCanvasRevision === null || latestCanvasRevision === seenCanvasRevision;
+}
 
 function appendCanvasScript(doc: string): string {
   if (BODY_CLOSE_TAG_RE.test(doc)) {
@@ -298,6 +332,7 @@ function selectTab(nextId: TabId, options: { focus?: boolean; haptic?: boolean }
     tg?.HapticFeedback?.selectionChanged();
   }
   if (nextId === "canvas") {
+    syncCanvasUnreadDot();
     requestCanvasMeasure();
   }
 }
@@ -1504,11 +1539,12 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
 }
 
 function clearCanvasStage(): boolean {
-  const hadCanvas = loadedCanvasRevision !== null;
+  const hadCanvas = loadedCanvasRevision !== null || latestCanvasRevision !== null;
   canvasFetchSeq += 1;
+  latestCanvasRevision = null;
   loadedCanvasRevision = null;
   loadedCanvasHtml = null;
-  canvasTabDot.hidden = true;
+  syncCanvasUnreadDot();
   canvasFrame.hidden = true;
   canvasEmpty.hidden = false;
   canvasFrame.removeAttribute("srcdoc");
@@ -1533,9 +1569,10 @@ async function fetchAndRenderCanvas(isLiveUpdate: boolean): Promise<boolean> {
     if (!(payload.canvas && payload.html !== null)) {
       return clearCanvasStage();
     }
+    latestCanvasRevision = payload.canvas.revision;
     loadedCanvasRevision = payload.canvas.revision;
     loadedCanvasHtml = payload.html;
-    canvasTabDot.hidden = false;
+    syncCanvasUnreadDot();
     canvasEmpty.hidden = true;
     canvasFrame.hidden = false;
     canvasFrame.title = payload.canvas.title || "Rachel Canvas";
@@ -1560,7 +1597,8 @@ async function renderCanvas(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     return cleared;
   }
 
-  canvasTabDot.hidden = false;
+  latestCanvasRevision = snapshot.canvas.revision;
+  syncCanvasUnreadDot();
   canvasEmpty.hidden = true;
   canvasFrame.hidden = false;
   canvasFrame.title = snapshot.canvas.title || "Rachel Canvas";
