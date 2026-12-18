@@ -1,5 +1,5 @@
-import type { BotContext } from "../bot.ts";
 import { env } from "../../config/env.ts";
+import type { BotContext } from "../bot.ts";
 import { buildHelpText } from "../commands.ts";
 
 export async function handleHelp(ctx: BotContext): Promise<void> {

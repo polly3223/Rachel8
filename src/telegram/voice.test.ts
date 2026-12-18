@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileMethod } from "./delivery.ts";
@@ -8,12 +8,12 @@ import {
   DEFAULT_ELEVENLABS_SPEED,
   DEFAULT_ELEVENLABS_VOICE_ID,
   ELEVENLABS_OUTPUT_FORMAT,
-  MAX_SPEAK_CHARS,
   fetchElevenLabsQuota,
   getCachedElevenLabsQuota,
   invalidateElevenLabsQuotaCache,
   loadElevenLabsKey,
   loadPronunciationLocators,
+  MAX_SPEAK_CHARS,
   normalizeSpeechText,
   renderVoiceTrack,
   resolveAmbientPath,
@@ -39,7 +39,10 @@ describe("loadElevenLabsKey", () => {
     const dir = mkdtempSync(join(tmpdir(), "rachel-voice-"));
     try {
       mkdirSync(join(dir, "vault"), { recursive: true });
-      await Bun.write(join(dir, "vault", "elevenlabs.json"), JSON.stringify({ api_key: "sk_vault" }));
+      await Bun.write(
+        join(dir, "vault", "elevenlabs.json"),
+        JSON.stringify({ api_key: "sk_vault" }),
+      );
       expect(await loadElevenLabsKey(dir, "sk_env")).toBe("sk_env");
       expect(await loadElevenLabsKey(dir, "")).toBe("sk_vault");
     } finally {
@@ -67,9 +70,9 @@ describe("speed and ambient resolution", () => {
   });
 
   test("normalizes markdown, code identifiers, and tok/s without mangling URLs", () => {
-    expect(
-      normalizeSpeechText("Usa `attest()` con **fail-closed** a 46 tok/s su ENG-1321"),
-    ).toBe("Usa attest con fail closed a 46 token al secondo su ENG 1321");
+    expect(normalizeSpeechText("Usa `attest()` con **fail-closed** a 46 tok/s su ENG-1321")).toBe(
+      "Usa attest con fail closed a 46 token al secondo su ENG 1321",
+    );
     expect(normalizeSpeechText("Runs at 46 tok/s with stale-while-revalidate")).toBe(
       "Runs at 46 tokens per second with stale while revalidate",
     );
@@ -99,7 +102,11 @@ describe("speed and ambient resolution", () => {
       mkdirSync(join(dir, "voice"), { recursive: true });
       await Bun.write(
         join(dir, "voice", "pronunciation-locator.json"),
-        JSON.stringify({ pronunciation_dictionary_id: "dict_1", version_id: "ver_1", name: "extra" }),
+        JSON.stringify({
+          pronunciation_dictionary_id: "dict_1",
+          version_id: "ver_1",
+          name: "extra",
+        }),
       );
       expect(await loadPronunciationLocators(dir, undefined)).toEqual([
         { pronunciation_dictionary_id: "dict_1", version_id: "ver_1" },
@@ -123,14 +130,16 @@ describe("synthesizeSpeech", () => {
     expect(resolveElevenLabsModelId(undefined, undefined)).toBe("eleven_v4_turbo");
     expect(resolveElevenLabsModelId(undefined, "eleven_v4")).toBe("eleven_v4");
     expect(resolveElevenLabsModelId("eleven_v3", "eleven_v4")).toBe("eleven_v3");
-    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const calls: { url: string; init?: RequestInit }[] = [];
     const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
-    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const mockFetch = ((input: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(input), init });
-      return new Response(fakeOgg, {
-        status: 200,
-        headers: { "Content-Type": "audio/opus", "character-cost": "12" },
-      });
+      return Promise.resolve(
+        new Response(fakeOgg, {
+          status: 200,
+          headers: { "Content-Type": "audio/opus", "character-cost": "12" },
+        }),
+      );
     }) as typeof fetch;
 
     const result = await synthesizeSpeech("  Ciao Lorenzo!  ", {
@@ -157,9 +166,9 @@ describe("synthesizeSpeech", () => {
   test("forwards pronunciation_dictionary_locators when configured", async () => {
     const bodies: unknown[] = [];
     const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
-    const mockFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    const mockFetch = ((_input: string | URL | Request, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
-      return new Response(fakeOgg, { status: 200 });
+      return Promise.resolve(new Response(fakeOgg, { status: 200 }));
     }) as typeof fetch;
 
     await synthesizeSpeech("Hello", {
@@ -182,9 +191,9 @@ describe("synthesizeSpeech", () => {
 
   test("rejects empty or oversized text before calling network", async () => {
     let called = false;
-    const mockFetch = (async () => {
+    const mockFetch = (() => {
       called = true;
-      return new Response();
+      return Promise.resolve(new Response());
     }) as unknown as typeof fetch;
 
     await expect(synthesizeSpeech("   ", { apiKey: "sk_x", fetchImpl: mockFetch })).rejects.toThrow(
@@ -198,8 +207,8 @@ describe("synthesizeSpeech", () => {
 
   test("propagates HTTP failure without leaking api key", async () => {
     const secret = "sk_super_secret_should_not_appear";
-    const mockFetch = (async () =>
-      new Response("quota exceeded", { status: 402 })) as unknown as typeof fetch;
+    const mockFetch = (() =>
+      Promise.resolve(new Response("quota exceeded", { status: 402 }))) as unknown as typeof fetch;
     try {
       await synthesizeSpeech("Hello", { apiKey: secret, fetchImpl: mockFetch });
       throw new Error("expected throw");
@@ -211,22 +220,25 @@ describe("synthesizeSpeech", () => {
   });
 
   test("splits long text cleanly at sentence/paragraph boundaries and stitches up to 3 request IDs", async () => {
-    const text = "Prima frase lunga abbastanza. Seconda frase chiara! Terza frase breve? Quarta frase finale.";
+    const text =
+      "Prima frase lunga abbastanza. Seconda frase chiara! Terza frase breve? Quarta frase finale.";
     const parts = splitSpeechChunks(text, 40);
     expect(parts.length).toBeGreaterThan(2);
     expect(parts.every((p) => p.length <= 40)).toBe(true);
     expect(parts.join(" ")).toBe(text);
 
-    const bodies: Array<Record<string, unknown>> = [];
+    const bodies: Record<string, unknown>[] = [];
     const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
     let n = 0;
-    const mockFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    const mockFetch = ((_input: string | URL | Request, init?: RequestInit) => {
       n += 1;
       bodies.push(JSON.parse(String(init?.body)));
-      return new Response(fakeOgg, {
-        status: 200,
-        headers: { "character-cost": "10", "request-id": `req_${n}` },
-      });
+      return Promise.resolve(
+        new Response(fakeOgg, {
+          status: 200,
+          headers: { "character-cost": "10", "request-id": `req_${n}` },
+        }),
+      );
     }) as typeof fetch;
 
     const multi = await synthesizeSpeechChunks("Uno. Due. Tre. Quattro. Cinque.", {
@@ -243,15 +255,17 @@ describe("synthesizeSpeech", () => {
     expect(bodies[3]?.["previous_request_ids"]).toEqual(["req_1", "req_2", "req_3"]);
 
     // Verify eleven_v3 omits previous_request_ids
-    const v3Bodies: Array<Record<string, unknown>> = [];
+    const v3Bodies: Record<string, unknown>[] = [];
     await synthesizeSpeechChunks("Uno. Due. Tre.", {
       apiKey: "sk_test",
       modelId: "eleven_v3",
       pronunciationLocators: [],
       chunkChars: 8,
-      fetchImpl: (async (_u: string | URL | Request, init?: RequestInit) => {
+      fetchImpl: ((_u: string | URL | Request, init?: RequestInit) => {
         v3Bodies.push(JSON.parse(String(init?.body)));
-        return new Response(fakeOgg, { status: 200, headers: { "request-id": "req_v3" } });
+        return Promise.resolve(
+          new Response(fakeOgg, { status: 200, headers: { "request-id": "req_v3" } }),
+        );
       }) as typeof fetch,
     });
     expect(v3Bodies.length).toBeGreaterThan(1);
@@ -267,9 +281,23 @@ describe("synthesizeSpeech", () => {
       const makeTone = async (path: string, freq: number) => {
         const proc = Bun.spawn(
           [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "lavfi", "-i", `sine=frequency=${freq}:duration=0.4`,
-            "-c:a", "libopus", "-b:a", "64k", "-ar", "48000", "-ac", "1", path,
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            `sine=frequency=${freq}:duration=0.4`,
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "64k",
+            "-ar",
+            "48000",
+            "-ac",
+            "1",
+            path,
           ],
           { stdout: "ignore", stderr: "ignore" },
         );
@@ -293,17 +321,19 @@ describe("synthesizeSpeech", () => {
 
 describe("ElevenLabs quota", () => {
   test("fetches subscription credits cleanly without leaking api key on error", async () => {
-    const calls: Array<{ url: string; headers: RequestInit["headers"] }> = [];
-    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const calls: { url: string; headers: RequestInit["headers"] }[] = [];
+    const mockFetch = ((input: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(input), headers: init?.headers });
-      return Response.json({
-        tier: "creator",
-        status: "active",
-        character_count: 120_776,
-        character_limit: 231_026,
-        next_character_count_reset_unix: 1_798_624_858,
-        can_extend_character_limit: false,
-      });
+      return Promise.resolve(
+        Response.json({
+          tier: "creator",
+          status: "active",
+          character_count: 120_776,
+          character_limit: 231_026,
+          next_character_count_reset_unix: 1_798_624_858,
+          can_extend_character_limit: false,
+        }),
+      );
     }) as typeof fetch;
 
     const quota = await fetchElevenLabsQuota({
@@ -330,7 +360,10 @@ describe("ElevenLabs quota", () => {
     await expect(
       fetchElevenLabsQuota({
         apiKey: secret,
-        fetchImpl: (async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch,
+        fetchImpl: (() =>
+          Promise.resolve(
+            new Response("unauthorized", { status: 401 }),
+          )) as unknown as typeof fetch,
       }),
     ).rejects.toThrow("HTTP 401");
   });
@@ -343,29 +376,34 @@ describe("ElevenLabs quota", () => {
       const noKey = await getCachedElevenLabsQuota({
         sharedDir: dir,
         envKey: "",
-        fetchImpl: (async () => {
+        fetchImpl: (() => {
           networkCalls += 1;
-          return Response.json({});
+          return Promise.resolve(Response.json({}));
         }) as unknown as typeof fetch,
       });
       expect(noKey).toBeNull();
       expect(networkCalls).toBe(0);
 
       mkdirSync(join(dir, "vault"), { recursive: true });
-      await Bun.write(join(dir, "vault", "elevenlabs.json"), JSON.stringify({ api_key: "sk_cached" }));
+      await Bun.write(
+        join(dir, "vault", "elevenlabs.json"),
+        JSON.stringify({ api_key: "sk_cached" }),
+      );
 
       let nowMs = 1_000;
       let shouldFail = false;
-      const mockFetch = (async () => {
+      const mockFetch = (() => {
         networkCalls += 1;
-        if (shouldFail) return new Response("down", { status: 503 });
-        return Response.json({
-          tier: "creator",
-          status: "active",
-          character_count: 10_000 * networkCalls,
-          character_limit: 100_000,
-          next_character_count_reset_unix: 1_800_000_000,
-        });
+        if (shouldFail) return Promise.resolve(new Response("down", { status: 503 }));
+        return Promise.resolve(
+          Response.json({
+            tier: "creator",
+            status: "active",
+            character_count: 10_000 * networkCalls,
+            character_limit: 100_000,
+            next_character_count_reset_unix: 1_800_000_000,
+          }),
+        );
       }) as unknown as typeof fetch;
 
       const first = await getCachedElevenLabsQuota({

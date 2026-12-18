@@ -3,6 +3,8 @@ import { runCodex } from "./codex.ts";
 import { RpcClient } from "./rpc.ts";
 import type { Input } from "./turn.ts";
 
+const noop = () => undefined;
+
 function fake(
   start: (client: RpcClient) => void,
   onSend?: (method: string, params: unknown) => void,
@@ -93,9 +95,10 @@ test("progress forwards commentary, excludes reasoning, and keeps native image i
       input: { text: "test", images: ["/image.png"] },
       instructions: "test",
       signal: new AbortController().signal,
-      onSession: () => {},
-      onProgress: async (text) => {
+      onSession: noop,
+      onProgress: (text) => {
         progress.push(text);
+        return Promise.resolve();
       },
     },
     client,
@@ -105,23 +108,20 @@ test("progress forwards commentary, excludes reasoning, and keeps native image i
   expect(JSON.stringify(input)).toContain('"type":"localImage"');
 });
 test("steering targets the exact active turn and cancellation interrupts it", async () => {
-  let steer!: (input: Input) => Promise<void>;
+  let steer: ((input: Input) => Promise<void>) | undefined;
   const calls: string[] = [];
   const controller = new AbortController();
-  const client = fake(
-    () => {},
-    (method, params) => {
-      calls.push(method);
-      if (method === "turn/steer")
-        expect(params).toMatchObject({ threadId: "saved-thread", expectedTurnId: "turn-one" });
-    },
-  );
+  const client = fake(noop, (method, params) => {
+    calls.push(method);
+    if (method === "turn/steer")
+      expect(params).toMatchObject({ threadId: "saved-thread", expectedTurnId: "turn-one" });
+  });
   const task = runCodex(
     {
       input: { text: "test" },
       instructions: "test",
       signal: controller.signal,
-      onSession: () => {},
+      onSession: noop,
       onControl: (value) => {
         steer = value;
       },
@@ -129,6 +129,7 @@ test("steering targets the exact active turn and cancellation interrupts it", as
     client,
   );
   await Bun.sleep(10);
+  if (!steer) throw new Error("Expected steer handler to be registered");
   await steer({ text: "correction" });
   controller.abort();
   await expect(task).rejects.toThrow("Stopped");
@@ -143,8 +144,8 @@ test("interactive answers are associated with their original question IDs", asyn
       input: { text: "test" },
       instructions: "test",
       signal: new AbortController().signal,
-      onSession: () => {},
-      ask: async () => "blue",
+      onSession: noop,
+      ask: () => Promise.resolve("blue"),
     },
     client,
   );
@@ -162,7 +163,10 @@ test("provider-agnostic external MCP servers are forwarded to Codex thread confi
     (c) => {
       c.accept({
         method: "item/completed",
-        params: { threadId: "saved-thread", item: { id: "done", type: "agentMessage", text: "OK" } },
+        params: {
+          threadId: "saved-thread",
+          item: { id: "done", type: "agentMessage", text: "OK" },
+        },
       });
       finish(c);
     },
@@ -175,8 +179,10 @@ test("provider-agnostic external MCP servers are forwarded to Codex thread confi
       input: { text: "test" },
       instructions: "test",
       signal: new AbortController().signal,
-      onSession: () => {},
-      mcpServers: [{ name: "linear", command: "bun", args: ["bridge.ts", "linear"], env: { K: "V" } }],
+      onSession: noop,
+      mcpServers: [
+        { name: "linear", command: "bun", args: ["bridge.ts", "linear"], env: { K: "V" } },
+      ],
     },
     client,
   );

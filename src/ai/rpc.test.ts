@@ -1,23 +1,22 @@
-import { test, expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { connectCodex, RpcClient } from "./rpc.ts";
+
+const INVALID_CODEX_PROTOCOL_RE = /^Invalid Codex protocol message$/;
 
 test("RPC matches out-of-order replies and dispatches requests without blocking notifications", async () => {
   const sent: { id?: number | string; method?: string; result?: unknown }[] = [];
   const client = new RpcClient((packet) => {
     sent.push(packet);
   });
-  const one = client.call("one", {}),
-    two = client.call("two", {});
+  const one = client.call("one", {});
+  const two = client.call("two", {});
   client.accept({ id: 2, result: "second" });
   client.accept({ id: 1, result: "first" });
   expect(await one).toBe("first");
   expect(await two).toBe("second");
-  let resolve!: (value: unknown) => void,
-    event = false;
-  client.onRequest = () =>
-    new Promise((r) => {
-      resolve = r;
-    });
+  const { promise: pendingRequest, resolve } = Promise.withResolvers<unknown>();
+  let event = false;
+  client.onRequest = () => pendingRequest;
   client.onEvent = () => {
     event = true;
   };
@@ -30,7 +29,7 @@ test("RPC matches out-of-order replies and dispatches requests without blocking 
   client.close();
 });
 test("closed transport rejects outstanding calls immediately", async () => {
-  const client = new RpcClient(() => {});
+  const client = new RpcClient(() => undefined);
   const call = client.call("long", {});
   client.close(new Error("process died"));
   await expect(call).rejects.toThrow("process died");
@@ -51,7 +50,7 @@ test("stdio preserves Unicode separators and fragmented large replies", async ()
 
 test("malformed JSON closes pending calls without exposing payloads", async () => {
   const client = await connectCodex(`${import.meta.dir}/fixtures/rpc-server.ts`);
-  await expect(client.call("invalid", {})).rejects.toThrow(/^Invalid Codex protocol message$/);
+  await expect(client.call("invalid", {})).rejects.toThrow(INVALID_CODEX_PROTOCOL_RE);
   await expect(client.call("next", {})).rejects.toThrow("closed");
 });
 

@@ -69,8 +69,7 @@ export function buildHelpText(provider?: AIProvider): string {
     "Thinking effort",
     "/effort - Show the current persistent effort.",
     ...effortCommands.map(
-      ({ command, description }) =>
-        `/${command} - ${description}. Applies from the next turn.`,
+      ({ command, description }) => `/${command} - ${description}. Applies from the next turn.`,
     ),
   ].join("\n");
 }

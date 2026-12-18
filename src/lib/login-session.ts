@@ -1,15 +1,18 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { env } from "../config/env.ts";
-import { logger } from "./logger.ts";
-import { errorMessage } from "./errors.ts";
-import { formatProviderName, normalizeProvider, type AIProvider } from "../ai/provider.ts";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { getProviderAuthStatus } from "../ai/auth.ts";
 import { resolveCliPath } from "../ai/cli-path.ts";
+import { type AIProvider, formatProviderName, normalizeProvider } from "../ai/provider.ts";
+import { env } from "../config/env.ts";
+import { errorMessage } from "./errors.ts";
+import { logger } from "./logger.ts";
 import { cleanTerminalOutput, outputTail } from "./terminal-output.ts";
 
 const LOGIN_TIMEOUT_MS = 20 * 60 * 1000;
 const CODEX_URL_RE = /https:\/\/auth\.openai\.com\/codex\/device/;
 const CODEX_CODE_RE = /\b[A-Z0-9]{4,5}-[A-Z0-9]{5}\b/;
+const ANTIGRAVITY_URL_RE = /https:\/\/accounts\.google\.com\/[^\s]+/;
+const SINGLE_QUOTE_RE = /'/g;
+const WHITESPACE_RE = /\s+/g;
 
 type LoginNotifier = (text: string) => Promise<void>;
 
@@ -32,7 +35,8 @@ export function setLoginNotifier(send: LoginNotifier): void {
 }
 
 async function buildCommand(provider: AIProvider): Promise<{ cmd: string; args: string[] }> {
-  if (provider === "antigravity") return { cmd: await resolveCliPath(provider), args: ["acp", "--login"] };
+  if (provider === "antigravity")
+    return { cmd: await resolveCliPath(provider), args: ["acp", "--login"] };
   if (provider === "claudecode") {
     const claude = await resolveCliPath("claudecode");
     return {
@@ -40,7 +44,7 @@ async function buildCommand(provider: AIProvider): Promise<{ cmd: string; args: 
       args:
         process.platform === "darwin"
           ? ["-q", "/dev/null", claude, "setup-token"]
-          : ["-q", "-c", `'${claude.replace(/'/g, "'\\''")}' setup-token`, "/dev/null"],
+          : ["-q", "-c", `'${claude.replace(SINGLE_QUOTE_RE, "'\\''")}' setup-token`, "/dev/null"],
     };
   }
 
@@ -57,7 +61,7 @@ function extractClaudeLoginUrl(output: string): string | undefined {
 
   const rest = output.slice(start);
   const untilPrompt = rest.split("Paste code here if prompted")[0] ?? rest;
-  const collapsed = untilPrompt.replace(/\s+/g, "");
+  const collapsed = untilPrompt.replace(WHITESPACE_RE, "");
   return collapsed || undefined;
 }
 
@@ -75,7 +79,7 @@ async function flushPromptIfReady(session: ActiveLoginSession): Promise<void> {
 
   if (session.provider === "antigravity") {
     if (!session.output.includes("Then paste the authorization code")) return;
-    const url = session.output.match(/https:\/\/accounts\.google\.com\/[^\s]+/)?.[0];
+    const url = session.output.match(ANTIGRAVITY_URL_RE)?.[0];
     if (!url) return;
     session.url = url;
     session.promptSent = true;
@@ -107,7 +111,7 @@ Return the code with /login_code <code>.`);
 
   const url = session.output.match(CODEX_URL_RE)?.[0];
   const code = session.output.match(CODEX_CODE_RE)?.[0];
-  if (!url || !code) return;
+  if (!(url && code)) return;
 
   session.url = url;
   session.code = code;
@@ -142,7 +146,10 @@ async function handleExit(code: number | null, signal: NodeJS.Signals | null): P
   } else if (signal === "SIGINT" || signal === "SIGTERM") {
     await notify(`${providerName} login cancelled.`);
   } else {
-    const fallback = session.provider === "antigravity" ? "Restart with /login antigravity." : tail || `${providerName} login failed.`;
+    const fallback =
+      session.provider === "antigravity"
+        ? "Restart with /login antigravity."
+        : tail || `${providerName} login failed.`;
     await notify(`${providerName} login failed.\n\n${fallback}`);
   }
 
@@ -223,24 +230,24 @@ export async function startLoginSession(providerArg?: string): Promise<string> {
   return `Starting ${formatProviderName(provider)} login...`;
 }
 
-export async function submitLoginCode(code: string): Promise<string> {
+export function submitLoginCode(code: string): Promise<string> {
   const session = activeSession;
   if (!session) {
-    return "No login is in progress.";
+    return Promise.resolve("No login is in progress.");
   }
 
   session.process.stdin.write(`${code.trim()}\n`);
-  return `Sent code to ${formatProviderName(session.provider)} login flow.`;
+  return Promise.resolve(`Sent code to ${formatProviderName(session.provider)} login flow.`);
 }
 
-export async function cancelLoginSession(): Promise<string> {
+export function cancelLoginSession(): Promise<string> {
   const session = activeSession;
   if (!session) {
-    return "No login is in progress.";
+    return Promise.resolve("No login is in progress.");
   }
 
   session.process.kill("SIGINT");
-  return `Cancelling ${formatProviderName(session.provider)} login...`;
+  return Promise.resolve(`Cancelling ${formatProviderName(session.provider)} login...`);
 }
 
 export function shutdownLoginSession(): void {

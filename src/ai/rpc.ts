@@ -20,33 +20,34 @@ export class RpcClient {
     }
   >();
   readonly closed: Promise<never>;
-  private fail!: (error: Error) => void;
+  readonly send: (packet: Packet) => void;
+  readonly stop: () => void;
+  readonly name: string;
+  private fail: (error: Error) => void;
   private dead = false;
-  onEvent: (method: string, params: unknown) => void = () => {};
-  onRequest: (method: string, params: unknown) => Promise<unknown> = async (method) => {
-    throw new Error(`Unsupported server request: ${method}`);
-  };
-  constructor(
-    readonly send: (packet: Packet) => void,
-    readonly stop: () => void = () => {},
-    readonly name = "Codex",
-  ) {
-    this.closed = new Promise((_, reject) => {
-      this.fail = reject;
-    });
-    void this.closed.catch(() => {});
+  onEvent: (method: string, params: unknown) => void = () => undefined;
+  onRequest: (method: string, params: unknown) => Promise<unknown> = (method) =>
+    Promise.reject(new Error(`Unsupported server request: ${method}`));
+  constructor(send: (packet: Packet) => void, stop: () => void = () => undefined, name = "Codex") {
+    this.send = send;
+    this.stop = stop;
+    this.name = name;
+    const { promise, reject } = Promise.withResolvers<never>();
+    this.closed = promise;
+    this.fail = reject;
+    this.closed.catch(() => undefined);
   }
   accept(packet: Packet): void {
     if (packet.method) {
       if (packet.id === undefined) this.onEvent(packet.method, packet.params);
       else
-        void this.onRequest(packet.method, packet.params)
+        this.onRequest(packet.method, packet.params)
           .then(
             (result) => this.send({ id: packet.id, result }),
             (error) =>
               this.send({ id: packet.id, error: { code: -32601, message: String(error) } }),
           )
-          .catch(() => {});
+          .catch(() => undefined);
     } else if (typeof packet.id === "number") {
       const pending = this.pending.get(packet.id);
       if (!pending) return;
@@ -56,14 +57,17 @@ export class RpcClient {
       else pending.resolve(packet.result);
     }
   }
-  async call<T>(method: string, params: unknown, timeout = 90_000): Promise<T> {
-    if (this.dead) throw new Error(`${this.name} connection closed`);
+  call<T>(method: string, params: unknown, timeout = 90_000): Promise<T> {
+    if (this.dead) return Promise.reject(new Error(`${this.name} connection closed`));
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = timeout > 0 ? setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`${this.name} ${method} timed out`));
-      }, timeout) : undefined;
+      const timer =
+        timeout > 0
+          ? setTimeout(() => {
+              this.pending.delete(id);
+              reject(new Error(`${this.name} ${method} timed out`));
+            }, timeout)
+          : undefined;
       this.pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
       try {
         this.send({ id, method, params });
@@ -87,13 +91,21 @@ export class RpcClient {
   }
 }
 
-export function connectStdio(name: string, command: string, args: string[], signal?: AbortSignal): RpcClient {
+export function connectStdio(
+  name: string,
+  command: string,
+  args: string[],
+  signal?: AbortSignal,
+): RpcClient {
   signal?.throwIfAborted();
   const child = spawn(command, args, {
     stdio: ["pipe", "pipe", "pipe"],
   });
   const client = new RpcClient(
-    (packet) => child.stdin.write(JSON.stringify(name === "Codex" ? packet : { jsonrpc: "2.0", ...packet }) + "\n"),
+    (packet) =>
+      child.stdin.write(
+        `${JSON.stringify(name === "Codex" ? packet : { jsonrpc: "2.0", ...packet })}\n`,
+      ),
     () => child.kill("SIGTERM"),
     name,
   );
@@ -134,7 +146,12 @@ export function connectStdio(name: string, command: string, args: string[], sign
 }
 
 export async function connectCodex(cli: string, signal?: AbortSignal): Promise<RpcClient> {
-  const client = connectStdio("Codex", process.execPath, [cli, "app-server", "--listen", "stdio://"], signal);
+  const client = connectStdio(
+    "Codex",
+    process.execPath,
+    [cli, "app-server", "--listen", "stdio://"],
+    signal,
+  );
   try {
     await client.call("initialize", {
       clientInfo: { name: "rachel8", version: "1.0.0" },

@@ -1,7 +1,13 @@
 import { Bot, type Context, GrammyError, HttpError } from "grammy";
+import { answerConversation } from "../ai/index.ts";
+import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
 import { logger } from "../lib/logger.ts";
-import { authGuard } from "./middleware/auth.ts";
+import { getMcpHub } from "../lib/mcp-hub.ts";
+import { stopWork } from "../lib/runtime.ts";
+import { workerBoard } from "../lib/workers.ts";
+import { EFFORT_SET_COMMANDS } from "./commands.ts";
+import { sendChunks } from "./delivery.ts";
 import {
   handleLogin,
   handleLoginCancel,
@@ -14,17 +20,11 @@ import {
   handleConnectorConnect,
   handleConnectorStatus,
 } from "./handlers/connectors.ts";
-import { EFFORT_SET_COMMANDS } from "./commands.ts";
 import { handleEffort, handleSetEffort } from "./handlers/effort.ts";
 import { handleHelp } from "./handlers/help.ts";
 import { acceptMessage } from "./handlers/message.ts";
-import { answerConversation } from "../ai/index.ts";
-import { getStore } from "../ai/session-store.ts";
-import { stopWork } from "../lib/runtime.ts";
-import { getMcpHub } from "../lib/mcp-hub.ts";
-import { sendChunks } from "./delivery.ts";
-import { workerBoard } from "../lib/workers.ts";
 import { splitTelegramMessage, TELEGRAM_MESSAGE_LIMIT } from "./message-chunks.ts";
+import { authGuard } from "./middleware/auth.ts";
 
 export type BotContext = Context;
 export const bot = new Bot<BotContext>(env.TELEGRAM_BOT_TOKEN);
@@ -48,29 +48,37 @@ bot.command("refresh", (ctx) => {
 });
 bot.command("status", async (ctx) => {
   const store = getStore();
-  const active = store.db.query("SELECT * FROM runs WHERE state IN ('queued','running','steering','pending_message') ORDER BY id").all() as ReturnType<typeof store.recent>;
+  const active = store.db
+    .query(
+      "SELECT * FROM runs WHERE state IN ('queued','running','steering','pending_message') ORDER BY id",
+    )
+    .all() as ReturnType<typeof store.recent>;
   const runs = [...active, ...store.recent(8).filter((r) => !active.some((a) => a.id === r.id))];
   const text = runs.length
-      ? runs
-          .map((r) => {
-            const usage = r.usage
-              ? (JSON.parse(r.usage) as { last?: { totalTokens?: number } })
-              : null;
-            return `#${r.id} ${r.key}: ${r.state} · ${r.activity}${usage?.last?.totalTokens ? ` · last request ${usage.last.totalTokens.toLocaleString()} tokens` : ""}${r.attempts ? ` · delivery attempts ${r.attempts}/6` : ""}`;
-          })
-          .join("\n")
-      : "No work queued.";
+    ? runs
+        .map((r) => {
+          const usage = r.usage
+            ? (JSON.parse(r.usage) as { last?: { totalTokens?: number } })
+            : null;
+          return `#${r.id} ${r.key}: ${r.state} · ${r.activity}${usage?.last?.totalTokens ? ` · last request ${usage.last.totalTokens.toLocaleString()} tokens` : ""}${r.attempts ? ` · delivery attempts ${r.attempts}/6` : ""}`;
+        })
+        .join("\n")
+    : "No work queued.";
   for (const chunk of splitTelegramMessage(text, TELEGRAM_MESSAGE_LIMIT)) await ctx.reply(chunk);
 });
-bot.command("workers", (ctx) => sendChunks(ctx.chat.id,
-  `Managed workers (worker ID and run ID are distinct):\n${JSON.stringify(workerBoard(getStore(), String(ctx.chat.id)), null, 2)}`));
+bot.command("workers", (ctx) =>
+  sendChunks(
+    ctx.chat.id,
+    `Managed workers (worker ID and run ID are distinct):\n${JSON.stringify(workerBoard(getStore(), String(ctx.chat.id)), null, 2)}`,
+  ),
+);
 bot.command("stop", (ctx) => {
   const requested = ctx.match.trim();
   const current = getStore()
     .db.query("SELECT id FROM runs WHERE key=? AND state='running' LIMIT 1")
     .get(String(ctx.chat.id)) as { id: number } | null;
   const id = requested ? Number(requested) : current?.id;
-  if (requested && (!Number.isSafeInteger(id) || !id || id < 1))
+  if (requested && (!(Number.isSafeInteger(id) && id) || id < 1))
     return ctx.reply("Use /stop or /stop <work ID>.");
   if (!requested) getStore().cancelQueued(String(ctx.chat.id));
   try {
@@ -91,8 +99,8 @@ bot.command("resume", (ctx) => {
   }
 });
 bot.command("retry_delivery", (ctx) => {
-  const id = Number(ctx.match),
-    run = getStore().get(id);
+  const id = Number(ctx.match);
+  const run = getStore().get(id);
   if (!run?.result || run.delivered === -1)
     return ctx.reply("Choose an undelivered result from /status.");
   getStore().db.run("UPDATE runs SET attempts=0,next_delivery=0 WHERE id=?", [id]);
@@ -107,7 +115,7 @@ bot.command("answer", (ctx) =>
 );
 bot.command("capabilities", (ctx) => {
   // Read-only discovery may wait on remote MCPs; it must not block control intake.
-  void getMcpHub()
+  getMcpHub()
     .capabilities()
     .then((connectors) =>
       sendChunks(
@@ -122,7 +130,8 @@ bot.command("capabilities", (ctx) => {
         "Connector discovery is unavailable. Local files, shell, skills and task controls remain available.",
         false,
       ),
-    );
+    )
+    .catch((error) => logger.warn("Capabilities reply failed", { error: String(error) }));
 });
 bot.on("message", acceptMessage);
 bot.catch((err) => {

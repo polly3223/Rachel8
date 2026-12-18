@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { z } from "zod";
 
 export const envSchema = z.object({
@@ -8,9 +9,13 @@ export const envSchema = z.object({
     message:
       "Must be a positive integer. Send /start to @userinfobot on Telegram to find your user ID",
   }),
-  SHARED_FOLDER_PATH: z.string().min(1, {
-    message: "Shared folder path is required",
-  }),
+  SHARED_FOLDER_PATH: z
+    .string()
+    .optional()
+    .transform((value) => {
+      const trimmed = value?.trim();
+      return trimmed && trimmed.length > 0 ? trimmed : resolve(process.cwd(), "shared");
+    }),
   NODE_ENV: z.enum(["development", "production", "test"]).default("production"),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   AI_PROVIDER: z
@@ -41,7 +46,9 @@ function loadEnv(): Env {
     for (const issue of result.error.issues) {
       console.error(`  ${issue.path.join(".")}: ${issue.message}`);
     }
-    console.error("\nRun the setup wizard to fix: bun run setup");
+    console.error(
+      "\nCopy .env.example to .env and set TELEGRAM_BOT_TOKEN and OWNER_TELEGRAM_USER_ID.",
+    );
     process.exit(1);
   }
 

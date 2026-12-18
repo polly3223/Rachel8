@@ -11,12 +11,15 @@ import type { Input, TurnOptions } from "./turn.ts";
 
 export class AntigravitySessionUnavailable extends Error {}
 
+const FIXED_EFFORT_MODEL_RE = /(?:-(?:low|medium|high|xhigh)|orchestrator)/;
+const SESSION_UNAVAILABLE_RE = /session not found|conversation not found|trajectory not found/i;
+
 export function resolveAntigravityModel(
   effort: ReasoningEffort,
   configured = Bun.env["ANTIGRAVITY_MODEL"]?.trim(),
 ): string {
   if (!configured) return `gemini-4-neon-${effort}`;
-  if (/(?:-(?:low|medium|high|xhigh)|orchestrator)/.test(configured)) return configured;
+  if (FIXED_EFFORT_MODEL_RE.test(configured)) return configured;
   return `${configured}-${effort}`;
 }
 
@@ -92,149 +95,171 @@ const permissionSchema = z.object({
   options: z.array(z.object({ optionId: z.string(), kind: z.string() })),
 });
 
-export async function runAntigravity(options: TurnOptions, connection?: RpcClient) {
-  options.signal.throwIfAborted();
-  const client =
-    connection ??
-    connectStdio(
-      "Antigravity",
-      await resolveCliPath("antigravity"),
-      [
-        "acp",
-        "--disable-telemetry",
-        "--add-dir",
-        env.SHARED_FOLDER_PATH,
-        ...(Bun.env["ANTIGRAVITY_AUTO_APPROVE_TOOLS"] === "true"
-          ? ["--dangerously-skip-permissions"]
-          : []),
-      ],
+async function openAntigravitySession(
+  client: RpcClient,
+  options: TurnOptions,
+  bridge: ReturnType<typeof startToolBridge> | undefined,
+): Promise<string> {
+  const info = await client.call<{
+    agentCapabilities?: { _meta?: { antigravity?: { systemPrompt?: { append?: boolean } } } };
+  }>("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: {},
+    clientInfo: { name: "rachel8", version: "1" },
+  });
+  if (info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== true)
+    throw new Error(
+      "This Antigravity CLI cannot apply Rachel’s instructions. Update agy and try again.",
     );
-  let sessionId: string | undefined;
-  let text = "",
-    permissionPending = false,
-    acceptingSteer = false;
-  let progress = Promise.resolve();
-  let bridge: ReturnType<typeof startToolBridge> | undefined;
-  let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-  const flushProgress = () => {
-    const message = text.trim();
-    text = "";
-    if (!message || !options.onProgress) return;
-    progress = progress.then(() => options.onProgress!(message));
-    void progress.catch(() => {});
+  const externalMcpServers = (options.mcpServers ?? []).map((server) => ({
+    name: server.name,
+    command: server.command,
+    args: server.args,
+    env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+  }));
+  const base = {
+    cwd: process.cwd(),
+    mcpServers: [...(bridge ? [bridge.config] : []), ...externalMcpServers],
   };
-  const abort = () => {
-    acceptingSteer = false;
-    if (sessionId) {
-      try {
-        client.send({ method: "session/cancel", params: { sessionId } });
-      } catch {
-        client.close(new DOMException("Stopped", "AbortError"));
-        return;
-      }
-      cancelTimer = setTimeout(
-        () => client.close(new DOMException("Stopped", "AbortError")),
-        1500,
-      );
-      cancelTimer.unref?.();
-    } else {
-      client.close(new DOMException("Stopped", "AbortError"));
+  let sessionId: string;
+  if (options.sessionId) {
+    // Omit systemPrompt on resume: ACP keeps the session/new append and preserves prompt caching.
+    try {
+      await client.call("session/resume", {
+        ...base,
+        sessionId: options.sessionId,
+        _meta: { antigravity: { eagerMcpServers: ["rachel"] } },
+      });
+    } catch (error) {
+      if (SESSION_UNAVAILABLE_RE.test(String(error)))
+        throw new AntigravitySessionUnavailable("Antigravity session not found", {
+          cause: error,
+        });
+      throw error;
     }
-  };
-  options.signal.addEventListener("abort", abort, { once: true });
+    sessionId = options.sessionId;
+  } else {
+    sessionId = z.object({ sessionId: z.string().min(1) }).parse(
+      await client.call("session/new", {
+        ...base,
+        _meta: {
+          antigravity: {
+            systemPrompt: { append: options.instructions },
+            eagerMcpServers: ["rachel"],
+          },
+        },
+      }),
+    ).sessionId;
+  }
+  const effort = await getReasoningEffort(env.SHARED_FOLDER_PATH, "xhigh", "antigravity");
+  await client.call("session/set_model", {
+    sessionId,
+    modelId: resolveAntigravityModel(effort),
+  });
+  return sessionId;
+}
+
+function attachAntigravityHandlers(
+  client: RpcClient,
+  options: TurnOptions,
+  state: {
+    getSessionId: () => string | undefined;
+    appendText: (chunk: string) => void;
+    flushProgress: () => void;
+  },
+): void {
+  let permissionPending = false;
   client.onEvent = (method, params) => {
     if (method !== "session/update") return;
     const event = updateSchema.parse(params);
-    if (event.sessionId !== sessionId) return;
+    if (event.sessionId !== state.getSessionId()) return;
     const u = event.update;
     if (u.sessionUpdate === "agent_message_chunk") {
       const chunk = z.object({ type: z.literal("text"), text: z.string() }).safeParse(u.content);
-      if (chunk.success) text += chunk.data.text;
+      if (chunk.success) state.appendText(chunk.data.text);
     }
     if (u.sessionUpdate === "tool_call") {
       options.onActivity?.(`Using tool (${u.kind ?? "other"})`);
-      flushProgress();
+      state.flushProgress();
     }
   };
   client.onRequest = async (method, params) => {
     if (method !== "session/request_permission") throw new Error("Unsupported ACP request");
     const q = permissionSchema.parse(params);
     const once = q.options.find((o) => o.kind === "allow_once");
-    if (q.sessionId === sessionId && options.ask && once && !permissionPending) {
-      permissionPending = true;
-      try {
-        if (
-          (await options.ask(`Antigravity requests permission: ${q.toolCall.title}`, [
-            "Allow once",
-            "Deny",
-          ])) === "Allow once"
-        )
-          return { outcome: { outcome: "selected", optionId: once.optionId } };
-      } finally {
-        permissionPending = false;
-      }
+    if (q.sessionId !== state.getSessionId() || !options.ask || !once || permissionPending)
+      return { outcome: { outcome: "cancelled" } };
+    permissionPending = true;
+    try {
+      const choice = await options.ask(`Antigravity requests permission: ${q.toolCall.title}`, [
+        "Allow once",
+        "Deny",
+      ]);
+      if (choice === "Allow once")
+        return { outcome: { outcome: "selected", optionId: once.optionId } };
+    } finally {
+      permissionPending = false;
     }
     return { outcome: { outcome: "cancelled" } };
   };
-  try {
-    const info = await client.call<{
-      agentCapabilities?: { _meta?: { antigravity?: { systemPrompt?: { append?: boolean } } } };
-    }>("initialize", {
-      protocolVersion: 1,
-      clientCapabilities: {},
-      clientInfo: { name: "rachel8", version: "1" },
-    });
-    if (info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== true)
-      throw new Error(
-        "This Antigravity CLI cannot apply Rachel’s instructions. Update agy and try again.",
-      );
-    if (options.tool) bridge = startToolBridge(options.tool);
-    const externalMcpServers = (options.mcpServers ?? []).map((server) => ({
-      name: server.name,
-      command: server.command,
-      args: server.args,
-      env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
-    }));
-    const base = {
-      cwd: process.cwd(),
-      mcpServers: [...(bridge ? [bridge.config] : []), ...externalMcpServers],
-    };
-    if (options.sessionId) {
-      // Omit systemPrompt on resume: ACP keeps the session/new append and preserves prompt caching.
-      try {
-        await client.call("session/resume", {
-          ...base,
-          sessionId: options.sessionId,
-          _meta: { antigravity: { eagerMcpServers: ["rachel"] } },
-        });
-      } catch (error) {
-        if (/session not found|conversation not found|trajectory not found/i.test(String(error)))
-          throw new AntigravitySessionUnavailable("Antigravity session not found", {
-            cause: error,
-          });
-        throw error;
-      }
-      sessionId = options.sessionId;
-    } else {
-      sessionId = z
-        .object({ sessionId: z.string().min(1) })
-        .parse(
-          await client.call("session/new", {
-            ...base,
-            _meta: {
-              antigravity: {
-                systemPrompt: { append: options.instructions },
-                eagerMcpServers: ["rachel"],
-              },
-            },
-          }),
-        ).sessionId;
+}
+
+export async function runAntigravity(options: TurnOptions, connection?: RpcClient) {
+  options.signal.throwIfAborted();
+  const client =
+    connection ??
+    connectStdio("Antigravity", await resolveCliPath("antigravity"), [
+      "acp",
+      "--disable-telemetry",
+      "--add-dir",
+      env.SHARED_FOLDER_PATH,
+      ...(Bun.env["ANTIGRAVITY_AUTO_APPROVE_TOOLS"] === "true"
+        ? ["--dangerously-skip-permissions"]
+        : []),
+    ]);
+  let sessionId: string | undefined;
+  let text = "";
+  let acceptingSteer = false;
+  let progress = Promise.resolve();
+  let bridge: ReturnType<typeof startToolBridge> | undefined;
+  let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const flushProgress = () => {
+    const message = text.trim();
+    text = "";
+    const onProgress = options.onProgress;
+    if (!(message && onProgress)) return;
+    progress = progress.then(() => onProgress(message));
+    progress.catch(() => undefined);
+  };
+  const abort = () => {
+    acceptingSteer = false;
+    if (!sessionId) {
+      client.close(new DOMException("Stopped", "AbortError"));
+      return;
     }
-    const effort = await getReasoningEffort(env.SHARED_FOLDER_PATH, "xhigh", "antigravity");
-    await client.call("session/set_model", {
-      sessionId,
-      modelId: resolveAntigravityModel(effort),
-    });
+    try {
+      client.send({ method: "session/cancel", params: { sessionId } });
+    } catch {
+      client.close(new DOMException("Stopped", "AbortError"));
+      return;
+    }
+    cancelTimer = setTimeout(() => client.close(new DOMException("Stopped", "AbortError")), 1500);
+    cancelTimer.unref?.();
+  };
+
+  options.signal.addEventListener("abort", abort, { once: true });
+  attachAntigravityHandlers(client, options, {
+    getSessionId: () => sessionId,
+    appendText: (chunk) => {
+      text += chunk;
+    },
+    flushProgress,
+  });
+
+  try {
+    if (options.tool) bridge = startToolBridge(options.tool);
+    sessionId = await openAntigravitySession(client, options, bridge);
     options.onSession(sessionId);
     const prompt = await promptBlocks(options.input);
     options.signal.throwIfAborted();
@@ -250,20 +275,18 @@ export async function runAntigravity(options: TurnOptions, connection?: RpcClien
       flushProgress();
       const previous = activePrompt;
       const next = sendPrompt(blocks);
-      void next.catch(() => {});
+      next.catch(() => undefined);
       activePrompt = next;
       // ACP hands off the turn by resolving `previous` immediately when `next` is accepted.
       await Promise.race([previous, next]);
     });
-    let result!: PromptResult;
-    while (true) {
-      const current = activePrompt;
+    let current = activePrompt;
+    let result = await current;
+    while (activePrompt !== current) {
+      current = activePrompt;
       result = await current;
-      if (activePrompt === current) {
-        acceptingSteer = false;
-        break;
-      }
     }
+    acceptingSteer = false;
     if (result.usage) options.onActivity?.("Finishing", { last: result.usage });
     await progress;
     if (options.signal.aborted) throw new DOMException("Stopped", "AbortError");

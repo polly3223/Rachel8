@@ -41,8 +41,148 @@ function makeSharedDir(): string {
 }
 
 afterEach(() => {
-  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  while (tempDirs.length) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
 });
+
+function parseFirstToolText<T>(result: unknown): T {
+  const content =
+    result && typeof result === "object" && "content" in result
+      ? (result.content as { text?: string }[] | undefined)
+      : undefined;
+  const text = content?.[0]?.text;
+  if (typeof text !== "string") throw new Error("Expected tool text content");
+  return JSON.parse(text) as T;
+}
+
+async function handleMockMcpRequest(req: Request, expectedToken: string, origin: string) {
+  if (req.headers.get("authorization") !== `Bearer ${expectedToken}`) {
+    return new Response("Unauthorized", {
+      status: 401,
+      headers: {
+        "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
+      },
+    });
+  }
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+  const mcp = new Server({ name: "mock-remote", version: "1" }, { capabilities: { tools: {} } });
+  mcp.setRequestHandler(ListToolsRequestSchema, () =>
+    Promise.resolve({
+      tools: [
+        {
+          name: "echo_note",
+          description: "Echo a note",
+          inputSchema: {
+            type: "object",
+            properties: { msg: { type: "string" } },
+            required: ["msg"],
+          },
+        },
+      ],
+    }),
+  );
+  mcp.setRequestHandler(CallToolRequestSchema, ({ params }) =>
+    Promise.resolve({
+      content: [{ type: "text", text: `echo:${String(params.arguments?.["msg"] ?? "")}` }],
+    }),
+  );
+  await mcp.connect(transport);
+  return transport.handleRequest(req);
+}
+
+function handleMockFlusoThreadRoute(
+  pathname: string,
+  method: string,
+  state: { deletedThreads: string[]; approvedOnce: boolean },
+): Response | null {
+  if (pathname === "/v1/threads/th-read/runs/run-1") {
+    return Response.json({
+      id: "run-1",
+      thread_id: "th-read",
+      status: "completed",
+      outcome: "completed",
+    });
+  }
+  if (pathname === "/v1/threads/th-read/items") {
+    return Response.json({
+      data: [
+        {
+          id: "m-1",
+          type: "message",
+          role: "assistant",
+          text: "Found thread: Your wallet can wait",
+        },
+      ],
+      next_cursor: null,
+      revision: "rev-1",
+    });
+  }
+  if (pathname === "/v1/threads/th-read" && method === "DELETE") {
+    state.deletedThreads.push("th-read");
+    return Response.json({});
+  }
+  if (pathname === "/v1/threads/th-approve/runs/run-2") {
+    return Response.json({
+      id: "run-2",
+      thread_id: "th-approve",
+      status: state.approvedOnce ? "completed" : "waiting_action",
+      outcome: state.approvedOnce ? "completed" : null,
+    });
+  }
+  if (pathname === "/v1/threads/th-approve/state") {
+    return Response.json({
+      thread_id: "th-approve",
+      pending_actions: [
+        {
+          id: "appr-1",
+          kind: "mcp_tool",
+          run_id: "run-2",
+          url: "/v1/mcp-oauth/permissions/approvals/appr-1",
+        },
+      ],
+    });
+  }
+  if (pathname === "/v1/threads/th-approve/items") {
+    return Response.json({
+      data: [{ id: "m-2", type: "message", role: "assistant", text: "Email sent." }],
+      next_cursor: null,
+      revision: "rev-2",
+    });
+  }
+  return null;
+}
+
+async function handleMockFlusoApprovalRoute(
+  req: Request,
+  pathname: string,
+  state: { approvedOnce: boolean },
+): Promise<Response | null> {
+  if (pathname === "/v1/mcp-oauth/permissions/approvals/appr-1" && req.method === "GET") {
+    return Response.json({
+      approval_id: "appr-1",
+      server_id: "google-workspace-gmail",
+      tool_name: "GMAIL__SEND_EMAIL",
+      arguments: { to: "alice@example.com" },
+      status: "pending",
+    });
+  }
+  if (pathname === "/v1/mcp-oauth/permissions/approvals/appr-1/decision" && req.method === "POST") {
+    const body = (await req.json()) as { decision: string; scope: string };
+    expect(body).toEqual({ decision: "allow", scope: "once" });
+    state.approvedOnce = true;
+    return Response.json({
+      approval_id: "appr-1",
+      status: "allowed",
+      decision_scope: "once",
+    });
+  }
+  return null;
+}
 
 describe("mcp-store validation and vault permissions", () => {
   test("validates connector names and rejects reserved or malformed names", () => {
@@ -63,9 +203,16 @@ describe("mcp-store validation and vault permissions", () => {
 
   test("writes vault files mode 0600 and refuses symlinks", async () => {
     const dir = makeSharedDir();
-    await upsertConnector(dir, "linear", { type: "http", url: "https://mcp.linear.app/mcp", enabled: true });
+    await upsertConnector(dir, "linear", {
+      type: "http",
+      url: "https://mcp.linear.app/mcp",
+      enabled: true,
+    });
     await saveOAuthState(dir, "linear", { tokens: { access_token: "tok", token_type: "Bearer" } });
-    await saveFlusoCredentials(dir, { baseUrl: "https://api.fluso.ai/v1", token: "fluso_testtoken12345678" });
+    await saveFlusoCredentials(dir, {
+      baseUrl: "https://api.fluso.ai/v1",
+      token: "fluso_testtoken12345678",
+    });
     expect(statSync(connectorsFilePath(dir)).mode & 0o777).toBe(0o600);
     expect(statSync(oauthStatePath(dir, "linear")).mode & 0o777).toBe(0o600);
     expect(statSync(flusoCredentialsPath(dir)).mode & 0o777).toBe(0o600);
@@ -133,80 +280,105 @@ describe("mcp-oauth callback validation", () => {
   });
 });
 
+async function handleMockDcrFetch(req: Request, expectedToken: string): Promise<Response> {
+  const url = new URL(req.url);
+  const origin = url.origin;
+  if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+    return Response.json({
+      resource: `${origin}/mcp`,
+      authorization_servers: [origin],
+      scopes_supported: ["read"],
+    });
+  }
+  if (url.pathname === "/.well-known/oauth-authorization-server") {
+    return Response.json({
+      issuer: origin,
+      authorization_endpoint: `${origin}/authorize`,
+      token_endpoint: `${origin}/token`,
+      registration_endpoint: `${origin}/register`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+    });
+  }
+  if (url.pathname === "/register" && req.method === "POST") {
+    const body = (await req.json()) as Record<string, unknown>;
+    return Response.json(
+      { client_id: "dcr-client-1", redirect_uris: body["redirect_uris"] },
+      { status: 201 },
+    );
+  }
+  if (url.pathname === "/token" && req.method === "POST") {
+    return Response.json({
+      access_token: expectedToken,
+      token_type: "Bearer",
+      expires_in: 3600,
+      refresh_token: "refresh-1",
+    });
+  }
+  if (url.pathname === "/mcp") return handleMockMcpRequest(req, expectedToken, origin);
+  return new Response("Not found", { status: 404 });
+}
+
+async function handleMockFlusoFetch(
+  req: Request,
+  flusoToken: string,
+  flusoState: { deletedThreads: string[]; approvedOnce: boolean },
+): Promise<Response> {
+  if (req.headers.get("authorization") !== `Bearer ${flusoToken}`) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  const { pathname } = new URL(req.url);
+  if (pathname === "/v1/auth/me") {
+    return Response.json({ user: { email: "owner@example.com" }, access: "write" });
+  }
+  if (pathname === "/v1/mcp-oauth/connections") {
+    return Response.json({
+      data: [
+        {
+          server_id: "google-workspace-gmail",
+          display_name: "Gmail",
+          status: "connected",
+          tool_count: 24,
+        },
+        {
+          server_id: "native-slack",
+          display_name: "Slack",
+          status: "connected",
+          tool_count: 53,
+        },
+      ],
+    });
+  }
+  if (pathname === "/v1/threads" && req.method === "POST") {
+    const body = (await req.json()) as { input: string };
+    return Response.json(
+      body.input.includes("send email")
+        ? {
+            thread_id: "th-approve",
+            input_id: "in-2",
+            run_id: "run-2",
+            disposition: "running",
+          }
+        : { thread_id: "th-read", input_id: "in-1", run_id: "run-1", disposition: "running" },
+      { status: 202 },
+    );
+  }
+  const threadResponse = handleMockFlusoThreadRoute(pathname, req.method, flusoState);
+  if (threadResponse) return threadResponse;
+  const approvalResponse = await handleMockFlusoApprovalRoute(req, pathname, flusoState);
+  if (approvalResponse) return approvalResponse;
+  return new Response("Not found", { status: 404 });
+}
+
 describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge", () => {
   test("completes DCR OAuth, persists tokens, and proxies tools through mcp-bridge.ts", async () => {
     const dir = makeSharedDir();
     const expectedToken = "tok-initial";
     const mockServer = Bun.serve({
       port: 0,
-      async fetch(req) {
-        const url = new URL(req.url);
-        const origin = url.origin;
-        if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
-          return Response.json({
-            resource: `${origin}/mcp`,
-            authorization_servers: [origin],
-            scopes_supported: ["read"],
-          });
-        }
-        if (url.pathname === "/.well-known/oauth-authorization-server") {
-          return Response.json({
-            issuer: origin,
-            authorization_endpoint: `${origin}/authorize`,
-            token_endpoint: `${origin}/token`,
-            registration_endpoint: `${origin}/register`,
-            response_types_supported: ["code"],
-            grant_types_supported: ["authorization_code", "refresh_token"],
-            code_challenge_methods_supported: ["S256"],
-            token_endpoint_auth_methods_supported: ["none"],
-          });
-        }
-        if (url.pathname === "/register" && req.method === "POST") {
-          const body = (await req.json()) as Record<string, unknown>;
-          return Response.json(
-            { client_id: "dcr-client-1", redirect_uris: body["redirect_uris"] },
-            { status: 201 },
-          );
-        }
-        if (url.pathname === "/token" && req.method === "POST") {
-          return Response.json({
-            access_token: expectedToken,
-            token_type: "Bearer",
-            expires_in: 3600,
-            refresh_token: "refresh-1",
-          });
-        }
-        if (url.pathname === "/mcp") {
-          if (req.headers.get("authorization") !== `Bearer ${expectedToken}`) {
-            return new Response("Unauthorized", {
-              status: 401,
-              headers: {
-                "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
-              },
-            });
-          }
-          const transport = new WebStandardStreamableHTTPServerTransport({
-            sessionIdGenerator: undefined,
-            enableJsonResponse: true,
-          });
-          const mcp = new Server({ name: "mock-remote", version: "1" }, { capabilities: { tools: {} } });
-          mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
-            tools: [
-              {
-                name: "echo_note",
-                description: "Echo a note",
-                inputSchema: { type: "object", properties: { msg: { type: "string" } }, required: ["msg"] },
-              },
-            ],
-          }));
-          mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({
-            content: [{ type: "text", text: `echo:${String(params.arguments?.["msg"] ?? "")}` }],
-          }));
-          await mcp.connect(transport);
-          return transport.handleRequest(req);
-        }
-        return new Response("Not found", { status: 404 });
-      },
+      fetch: (req) => handleMockDcrFetch(req, expectedToken),
     });
 
     const hub = new McpHub(dir);
@@ -221,8 +393,11 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
       expect(await getConnectorStatusMessage("demo", dir)).toContain("authorization pending");
 
       const stateBefore = await loadOAuthState(dir, "demo");
-      const callbackUrl = `${stateBefore.pending!.redirectUri}?code=test-code-42&state=${encodeURIComponent(stateBefore.pending!.state)}`;
-      expect(await submitConnectorCallback(callbackUrl, dir, hub)).toContain("demo is connected (1 tools)");
+      if (!stateBefore.pending) throw new Error("Expected pending OAuth state");
+      const callbackUrl = `${stateBefore.pending.redirectUri}?code=test-code-42&state=${encodeURIComponent(stateBefore.pending.state)}`;
+      expect(await submitConnectorCallback(callbackUrl, dir, hub)).toContain(
+        "demo is connected (1 tools)",
+      );
       expect(await getConnectorStatusMessage("demo", dir)).toContain("OAuth connected");
       expect(await hub.capabilities()).toEqual([
         expect.objectContaining({ name: "demo", type: "http", status: "connected", tools: 1 }),
@@ -230,17 +405,22 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
 
       const mounted = await hub.getProviderMcpServers();
       expect(mounted).toHaveLength(1);
+      const firstMounted = mounted[0];
+      if (!firstMounted) throw new Error("Expected mounted MCP server");
       const client = new Client({ name: "test-provider", version: "1" }, { capabilities: {} });
       const stdio = new StdioClientTransport({
-        command: mounted[0]!.command,
-        args: mounted[0]!.args,
+        command: firstMounted.command,
+        args: firstMounted.args,
         stderr: "pipe",
       });
       try {
         await client.connect(stdio);
         const listed = await client.listTools();
         expect(listed.tools.map((t) => t.name)).toEqual(["echo_note"]);
-        const res = await client.callTool({ name: "echo_note", arguments: { msg: "hello-rachel" } });
+        const res = await client.callTool({
+          name: "echo_note",
+          arguments: { msg: "hello-rachel" },
+        });
         expect(res.content).toEqual([{ type: "text", text: "echo:hello-rachel" }]);
       } finally {
         await client.close();
@@ -250,10 +430,14 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
       await expect(startConnectorSession("gmail", dir, hub)).rejects.toThrow("fluso");
       await expect(startConnectorSession("slack", dir, hub)).rejects.toThrow("fluso");
 
-      expect(await cancelConnectorSession({ name: "demo" }, dir)).toContain("No connector authorization is pending");
+      expect(await cancelConnectorSession({ name: "demo" }, dir)).toContain(
+        "No connector authorization is pending",
+      );
       const flow2 = await beginConnectorOAuth(dir, "demo", spec);
       expect(flow2.status).toBe("redirect");
-      expect(await cancelConnectorSession({ name: "demo" }, dir)).toContain("Cancelled pending authorization for: demo");
+      expect(await cancelConnectorSession({ name: "demo" }, dir)).toContain(
+        "Cancelled pending authorization for: demo",
+      );
       expect((await loadOAuthState(dir, "demo")).pending).toBeUndefined();
       expect(typeof completeConnectorOAuth).toBe("function");
     } finally {
@@ -266,87 +450,11 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
     const dir = makeSharedDir();
     const flusoToken = "fluso_testtoken_1234567890";
     const deletedThreads: string[] = [];
-    let approvedOnce = false;
+    const flusoState = { deletedThreads, approvedOnce: false };
 
     const mockFluso = Bun.serve({
       port: 0,
-      async fetch(req) {
-        if (req.headers.get("authorization") !== `Bearer ${flusoToken}`) {
-          return new Response("Unauthorized", { status: 401 });
-        }
-        const url = new URL(req.url);
-        if (url.pathname === "/v1/auth/me") {
-          return Response.json({ user: { email: "owner@example.com" }, access: "write" });
-        }
-        if (url.pathname === "/v1/mcp-oauth/connections") {
-          return Response.json({
-            data: [
-              { server_id: "google-workspace-gmail", display_name: "Gmail", status: "connected", tool_count: 24 },
-              { server_id: "native-slack", display_name: "Slack", status: "connected", tool_count: 53 },
-            ],
-          });
-        }
-        if (url.pathname === "/v1/threads" && req.method === "POST") {
-          const body = (await req.json()) as { input: string };
-          if (body.input.includes("send email")) {
-            return Response.json({ thread_id: "th-approve", input_id: "in-2", run_id: "run-2", disposition: "running" }, { status: 202 });
-          }
-          return Response.json({ thread_id: "th-read", input_id: "in-1", run_id: "run-1", disposition: "running" }, { status: 202 });
-        }
-        if (url.pathname === "/v1/threads/th-read/runs/run-1") {
-          return Response.json({ id: "run-1", thread_id: "th-read", status: "completed", outcome: "completed" });
-        }
-        if (url.pathname === "/v1/threads/th-read/items") {
-          return Response.json({
-            data: [{ id: "m-1", type: "message", role: "assistant", text: "Found thread: Your wallet can wait" }],
-            next_cursor: null,
-            revision: "rev-1",
-          });
-        }
-        if (url.pathname === "/v1/threads/th-read" && req.method === "DELETE") {
-          deletedThreads.push("th-read");
-          return Response.json({});
-        }
-        if (url.pathname === "/v1/threads/th-approve/runs/run-2") {
-          return Response.json({
-            id: "run-2",
-            thread_id: "th-approve",
-            status: approvedOnce ? "completed" : "waiting_action",
-            outcome: approvedOnce ? "completed" : null,
-          });
-        }
-        if (url.pathname === "/v1/threads/th-approve/state") {
-          return Response.json({
-            thread_id: "th-approve",
-            pending_actions: [
-              { id: "appr-1", kind: "mcp_tool", run_id: "run-2", url: "/v1/mcp-oauth/permissions/approvals/appr-1" },
-            ],
-          });
-        }
-        if (url.pathname === "/v1/mcp-oauth/permissions/approvals/appr-1" && req.method === "GET") {
-          return Response.json({
-            approval_id: "appr-1",
-            server_id: "google-workspace-gmail",
-            tool_name: "GMAIL__SEND_EMAIL",
-            arguments: { to: "alice@example.com" },
-            status: "pending",
-          });
-        }
-        if (url.pathname === "/v1/mcp-oauth/permissions/approvals/appr-1/decision" && req.method === "POST") {
-          const body = (await req.json()) as { decision: string; scope: string };
-          expect(body).toEqual({ decision: "allow", scope: "once" });
-          approvedOnce = true;
-          return Response.json({ approval_id: "appr-1", status: "allowed", decision_scope: "once" });
-        }
-        if (url.pathname === "/v1/threads/th-approve/items") {
-          return Response.json({
-            data: [{ id: "m-2", type: "message", role: "assistant", text: "Email sent." }],
-            next_cursor: null,
-            revision: "rev-2",
-          });
-        }
-        return new Response("Not found", { status: 404 });
-      },
+      fetch: (req) => handleMockFlusoFetch(req, flusoToken, flusoState),
     });
 
     const hub = new McpHub(dir);
@@ -371,11 +479,13 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
 
       const mounted = await hub.getProviderMcpServers();
       expect(mounted.map((s) => s.name)).toEqual(["fluso"]);
+      const flusoServer = mounted[0];
+      if (!flusoServer) throw new Error("Expected mounted Fluso server");
 
       const client = new Client({ name: "test-provider", version: "1" }, { capabilities: {} });
       const stdio = new StdioClientTransport({
-        command: mounted[0]!.command,
-        args: mounted[0]!.args,
+        command: flusoServer.command,
+        args: flusoServer.args,
         stderr: "pipe",
       });
       try {
@@ -388,7 +498,7 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
           name: "fluso_run",
           arguments: { prompt: "Read Gmail thread Your wallet can wait" },
         });
-        const readJson = JSON.parse(((readRes.content as Array<{ text: string }>)[0]!).text) as Record<string, unknown>;
+        const readJson = parseFirstToolText<Record<string, unknown>>(readRes);
         expect(readJson["status"]).toBe("completed");
         expect(readJson["answer"]).toBe("Found thread: Your wallet can wait");
         expect(readJson["thread_deleted"]).toBe(true);
@@ -399,19 +509,24 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
           name: "fluso_run",
           arguments: { prompt: "send email to alice" },
         });
-        const pauseJson = JSON.parse(((pauseRes.content as Array<{ text: string }>)[0]!).text) as Record<string, unknown>;
+        const pauseJson = parseFirstToolText<Record<string, unknown>>(pauseRes);
         expect(pauseJson["status"]).toBe("waiting_action");
         expect(JSON.stringify(pauseJson["pending_actions"])).toContain("GMAIL__SEND_EMAIL");
 
         // 3. Explicit once-approval resumes and completes
         const approveRes = await client.callTool({
           name: "fluso_approve",
-          arguments: { approval_id: "appr-1", decision: "allow", thread_id: "th-approve", run_id: "run-2" },
+          arguments: {
+            approval_id: "appr-1",
+            decision: "allow",
+            thread_id: "th-approve",
+            run_id: "run-2",
+          },
         });
-        const approveJson = JSON.parse(((approveRes.content as Array<{ text: string }>)[0]!).text) as {
+        const approveJson = parseFirstToolText<{
           approval: { status: string };
           run: { status: string; answer: string };
-        };
+        }>(approveRes);
         expect(approveJson.approval.status).toBe("allowed");
         expect(approveJson.run.status).toBe("completed");
         expect(approveJson.run.answer).toBe("Email sent.");

@@ -8,7 +8,9 @@ function candidatePaths(provider: AIProvider): string[] {
     ...(provider === "codex" ? [`${import.meta.dir}/../../node_modules/.bin/codex`] : []),
     Bun.which(binary) ?? "",
     ...[".local/bin", ".bun/bin"].map((dir) => `${userDirectory}/${dir}/${binary}`),
-    ...["/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin"].map((dir) => `${dir}/${binary}`),
+    ...["/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin"].map(
+      (dir) => `${dir}/${binary}`,
+    ),
   ];
 }
 

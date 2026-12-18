@@ -30,7 +30,7 @@ export async function startMiniApp(api: Api): Promise<void> {
     provider: env.AI_PROVIDER,
     model: activeModelLabel(),
     defaultEffort:
-      env.AI_PROVIDER === "antigravity" ? "xhigh" : Bun.env["CODEX_REASONING_EFFORT"] ?? "medium",
+      env.AI_PROVIDER === "antigravity" ? "xhigh" : (Bun.env["CODEX_REASONING_EFFORT"] ?? "medium"),
   });
 
   logger.info("Mini App server started", { port: handle.port, url: env.MINIAPP_URL });
@@ -44,7 +44,9 @@ export async function startMiniApp(api: Api): Promise<void> {
         web_app: { url: env.MINIAPP_URL },
       },
     })
-    .catch((error) => logger.warn("Could not sync Telegram Mini App menu button", { error: String(error) }));
+    .catch((error) =>
+      logger.warn("Could not sync Telegram Mini App menu button", { error: String(error) }),
+    );
 }
 
 export function shutdownMiniApp(): void {

@@ -1,12 +1,12 @@
-import { addTask, removeTask, listTasks } from "../src/lib/tasks.ts";
 import { getStore } from "../src/ai/session-store.ts";
-import type { TaskType } from "../src/lib/work-store.ts";
 import { redactSecrets } from "../src/lib/memory.ts";
+import { addTask, listTasks, removeTask } from "../src/lib/tasks.ts";
+import type { TaskType } from "../src/lib/work-store.ts";
 
 const [action, ...args] = process.argv.slice(2);
 const flag = (name: string) => {
   const i = args.indexOf(name);
-  if (i < 0) return undefined;
+  if (i < 0) return;
   const value = args[i + 1];
   if (!value || value.startsWith("--")) throw new Error(`${name} needs a value`);
   return value;
@@ -14,7 +14,7 @@ const flag = (name: string) => {
 switch (action) {
   case "add": {
     const [name, type, data] = args;
-    if (!name || !type || !data)
+    if (!(name && type && data))
       throw new Error(
         "Usage: add <name> <type> <data-json> [--cron pattern] [--timezone Europe/Rome] [--delay ms]",
       );
@@ -60,7 +60,8 @@ switch (action) {
     break;
   case "checkpoint": {
     const id = Number(args[0]);
-    if (!Number.isSafeInteger(id) || !getStore().get(id)) throw new Error("Valid work ID required");
+    if (!(Number.isSafeInteger(id) && getStore().get(id)))
+      throw new Error("Valid work ID required");
     const text = args.slice(1).join(" ");
     if (!text || text.length > 16000)
       throw new Error("Provide a concise checkpoint (at most 16000 characters)");

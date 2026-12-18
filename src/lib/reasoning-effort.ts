@@ -1,15 +1,8 @@
 import { mkdir, rename } from "node:fs/promises";
-import type { AIProvider } from "../ai/provider.ts";
 import { dirname, join } from "node:path";
+import type { AIProvider } from "../ai/provider.ts";
 
-export const REASONING_EFFORTS = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-] as const;
+export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
@@ -24,10 +17,17 @@ export function parseReasoningEffort(value: string): ReasoningEffort | null {
 }
 
 function settingsPath(sharedFolderPath: string, provider: AIProvider): string {
-  return join(sharedFolderPath, "rachel-memory", provider === "antigravity" ? "antigravity-settings.json" : "runtime-settings.json");
+  return join(
+    sharedFolderPath,
+    "rachel-memory",
+    provider === "antigravity" ? "antigravity-settings.json" : "runtime-settings.json",
+  );
 }
 
-async function readSettings(sharedFolderPath: string, provider: AIProvider): Promise<RuntimeSettings> {
+async function readSettings(
+  sharedFolderPath: string,
+  provider: AIProvider,
+): Promise<RuntimeSettings> {
   const file = Bun.file(settingsPath(sharedFolderPath, provider));
   if (!(await file.exists())) return {};
 
@@ -55,7 +55,8 @@ export async function setReasoningEffort(
   effort: ReasoningEffort,
   provider: AIProvider = "codex",
 ): Promise<void> {
-  if (provider === "antigravity" && (effort === "max" || effort === "ultra")) throw new Error("Neon supports low, medium, high and xhigh.");
+  if (provider === "antigravity" && (effort === "max" || effort === "ultra"))
+    throw new Error("Neon supports low, medium, high and xhigh.");
   const path = settingsPath(sharedFolderPath, provider);
   const temporaryPath = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
   const settings = await readSettings(sharedFolderPath, provider);

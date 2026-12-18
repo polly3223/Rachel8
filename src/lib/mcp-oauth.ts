@@ -1,9 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   auth,
-  UnauthorizedError,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
+  UnauthorizedError,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import type {
   OAuthClientInformationMixed,
@@ -13,14 +13,15 @@ import type {
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   clearPendingOAuth,
-  loadOAuthState,
-  saveOAuthState,
   type HttpConnectorSpec,
+  loadOAuthState,
   type PendingOAuth,
+  saveOAuthState,
 } from "./mcp-store.ts";
 
 export const OAUTH_PENDING_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_CALLBACK_ORIGIN = "http://127.0.0.1:18472";
+const REGISTRATION_ERROR_RE = /registration/i;
 
 export function defaultRedirectUri(name: string): string {
   return `${DEFAULT_CALLBACK_ORIGIN}/callback/${name}`;
@@ -52,11 +53,15 @@ export function validateOAuthCallback(
     expected.protocol === "https:" ||
     (expected.protocol === "http:" &&
       (expected.hostname === "127.0.0.1" || expected.hostname === "localhost"));
-  if (!localAllowed || callback.origin !== expected.origin || callback.pathname !== expected.pathname) {
+  if (
+    !localAllowed ||
+    callback.origin !== expected.origin ||
+    callback.pathname !== expected.pathname
+  ) {
     throw new Error("That callback URL does not match the active connector authorization.");
   }
   const returnedState = callback.searchParams.get("state");
-  if (!returnedState || !constantTimeEquals(returnedState, pending.state)) {
+  if (!(returnedState && constantTimeEquals(returnedState, pending.state))) {
     throw new Error("OAuth state mismatch. Run /connector_connect again.");
   }
   const oauthError = callback.searchParams.get("error");
@@ -74,13 +79,17 @@ export function validateOAuthCallback(
 export class VaultOAuthProvider implements OAuthClientProvider {
   authorizationUrl?: string;
   private generatedState?: string;
+  private readonly sharedDir: string;
+  private readonly name: string;
+  private readonly spec: HttpConnectorSpec;
+  private readonly interactive: boolean;
 
-  constructor(
-    private readonly sharedDir: string,
-    private readonly name: string,
-    private readonly spec: HttpConnectorSpec,
-    private readonly interactive = false,
-  ) {}
+  constructor(sharedDir: string, name: string, spec: HttpConnectorSpec, interactive = false) {
+    this.sharedDir = sharedDir;
+    this.name = name;
+    this.spec = spec;
+    this.interactive = interactive;
+  }
 
   get redirectUrl(): string {
     return this.spec.oauth?.redirectUri ?? defaultRedirectUri(this.name);
@@ -167,19 +176,31 @@ export class VaultOAuthProvider implements OAuthClientProvider {
     scope: "all" | "client" | "tokens" | "verifier" | "discovery",
   ): Promise<void> {
     const stored = await loadOAuthState(this.sharedDir, this.name);
-    if (scope === "all") {
-      await saveOAuthState(this.sharedDir, this.name, {});
-      return;
+    switch (scope) {
+      case "all":
+        await saveOAuthState(this.sharedDir, this.name, {});
+        return;
+      case "client": {
+        const { clientInfo: _, ...rest } = stored;
+        await saveOAuthState(this.sharedDir, this.name, rest);
+        return;
+      }
+      case "tokens": {
+        const { tokens: _, expiresAt: __, ...rest } = stored;
+        await saveOAuthState(this.sharedDir, this.name, rest);
+        return;
+      }
+      case "verifier": {
+        const { codeVerifier: _, ...rest } = stored;
+        await saveOAuthState(this.sharedDir, this.name, rest);
+        return;
+      }
+      case "discovery": {
+        const { discoveryState: _, ...rest } = stored;
+        await saveOAuthState(this.sharedDir, this.name, rest);
+        return;
+      }
     }
-    const next = { ...stored };
-    if (scope === "client") delete next.clientInfo;
-    if (scope === "tokens") {
-      delete next.tokens;
-      delete next.expiresAt;
-    }
-    if (scope === "verifier") delete next.codeVerifier;
-    if (scope === "discovery") delete next.discoveryState;
-    await saveOAuthState(this.sharedDir, this.name, next);
   }
 
   async redirectToAuthorization(url: URL): Promise<void> {
@@ -209,9 +230,15 @@ export async function beginConnectorOAuth(
   name: string,
   spec: HttpConnectorSpec,
   fetchFn: FetchLike = fetch,
-): Promise<{ status: "authorized" } | { status: "redirect"; authorizationUrl: string; redirectUri: string }> {
+): Promise<
+  { status: "authorized" } | { status: "redirect"; authorizationUrl: string; redirectUri: string }
+> {
   const existing = await loadOAuthState(sharedDir, name);
-  await saveOAuthState(sharedDir, name, existing.clientInfo ? { clientInfo: existing.clientInfo } : {});
+  await saveOAuthState(
+    sharedDir,
+    name,
+    existing.clientInfo ? { clientInfo: existing.clientInfo } : {},
+  );
   const provider = new VaultOAuthProvider(sharedDir, name, spec, true);
   try {
     const result = await auth(provider, {
@@ -230,7 +257,7 @@ export async function beginConnectorOAuth(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (/registration/i.test(message)) {
+    if (REGISTRATION_ERROR_RE.test(message)) {
       throw new Error(
         `${name} does not support dynamic client registration. Connect it inside Fluso Cloud and access it through the "fluso" connector instead.`,
       );

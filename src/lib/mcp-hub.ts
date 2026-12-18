@@ -1,9 +1,9 @@
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { z } from "zod";
 import { env } from "../config/env.ts";
 import { errorMessage } from "./errors.ts";
@@ -11,12 +11,12 @@ import { KeyedQueue } from "./keyed-queue.ts";
 import { callFlusoTool, FLUSO_MCP_TOOLS, probeFlusoConnector } from "./mcp-fluso.ts";
 import { VaultOAuthProvider } from "./mcp-oauth.ts";
 import {
+  type HttpConnectorSpec,
   isHttpConnectorReady,
   loadConnectors,
   loadFlusoCredentials,
   loadOAuthState,
   normalizeConnectorName,
-  type HttpConnectorSpec,
 } from "./mcp-store.ts";
 
 export interface ExternalMcpServer {
@@ -43,6 +43,7 @@ interface LiveClient {
 }
 
 const PROBE_TIMEOUT_MS = 15_000;
+const SERVER_PATH_RE = /^\/servers\/([^/]+)\/(tools|call)$/;
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,14 +63,16 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 export class McpHub {
   private readonly queue = new KeyedQueue<string>();
   private readonly clients = new Map<string, LiveClient>();
+  private readonly sharedDir: string;
+  private readonly bridgeScript: string;
   private socketDir?: string;
   private socketPath?: string;
   private server?: ReturnType<typeof Bun.serve>;
 
-  constructor(
-    private readonly sharedDir: string,
-    private readonly bridgeScript = join(process.cwd(), "scripts", "mcp-bridge.ts"),
-  ) {}
+  constructor(sharedDir: string, bridgeScript = join(process.cwd(), "scripts", "mcp-bridge.ts")) {
+    this.sharedDir = sharedDir;
+    this.bridgeScript = bridgeScript;
+  }
 
   private ensureSocket(): string {
     if (this.socketPath) return this.socketPath;
@@ -93,27 +96,34 @@ export class McpHub {
 
   private async handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const match = url.pathname.match(/^\/servers\/([^/]+)\/(tools|call)$/);
-    if (!match) return new Response("Not found", { status: 404 });
-    const name = normalizeConnectorName(decodeURIComponent(match[1]!));
+    const match = url.pathname.match(SERVER_PATH_RE);
+    const rawName = match?.[1];
+    const action = match?.[2];
+    if (!(rawName && action)) return new Response("Not found", { status: 404 });
+    const name = normalizeConnectorName(decodeURIComponent(rawName));
     if (!name) return new Response("Invalid connector name", { status: 400 });
     try {
       const connectors = await loadConnectors(this.sharedDir);
       const spec = connectors[name];
-      if (!spec || !spec.enabled) {
+      if (!spec?.enabled) {
         return new Response(`Connector "${name}" is not active.`, { status: 404 });
       }
-      if (req.method === "GET" && match[2] === "tools") {
+      if (req.method === "GET" && action === "tools") {
         if (spec.type === "fluso") return Response.json({ tools: FLUSO_MCP_TOOLS });
         const result = await this.listHttpTools(name);
         return Response.json({ tools: result.tools });
       }
-      if (req.method === "POST" && match[2] === "call") {
+      if (req.method === "POST" && action === "call") {
         const body = z
-          .object({ name: z.string().min(1), arguments: z.record(z.string(), z.unknown()).default({}) })
+          .object({
+            name: z.string().min(1),
+            arguments: z.record(z.string(), z.unknown()).default({}),
+          })
           .parse(await req.json());
         if (spec.type === "fluso") {
-          return Response.json(await callFlusoTool(this.sharedDir, spec, body.name, body.arguments));
+          return Response.json(
+            await callFlusoTool(this.sharedDir, spec, body.name, body.arguments),
+          );
         }
         return Response.json(await this.callHttpTool(name, body.name, body.arguments));
       }
@@ -126,7 +136,7 @@ export class McpHub {
   private async getHttpSpec(name: string): Promise<HttpConnectorSpec> {
     const connectors = await loadConnectors(this.sharedDir);
     const spec = connectors[name];
-    if (!spec || spec.type !== "http") throw new Error(`HTTP connector "${name}" is not configured.`);
+    if (spec?.type !== "http") throw new Error(`HTTP connector "${name}" is not configured.`);
     if (!spec.enabled) throw new Error(`Connector "${name}" is disabled.`);
     return spec;
   }
@@ -135,14 +145,14 @@ export class McpHub {
     const existing = this.clients.get(name);
     if (!existing) return;
     this.clients.delete(name);
-    await existing.client.close().catch(() => {});
+    await existing.client.close().catch(() => undefined);
   }
 
   async invalidate(name: string): Promise<void> {
     await this.queue.run(name, () => this.closeClient(name));
   }
 
-  private async getClient(name: string): Promise<Client> {
+  private getClient(name: string): Promise<Client> {
     return this.queue.run(name, async () => {
       const spec = await this.getHttpSpec(name);
       const fingerprint = JSON.stringify(spec);
@@ -150,16 +160,18 @@ export class McpHub {
       if (cached && cached.fingerprint === fingerprint) return cached.client;
       if (cached) await this.closeClient(name);
 
-      const useOAuth = !spec.noAuth && !(spec.headers && Object.keys(spec.headers).length > 0);
+      const useOAuth = !(spec.noAuth || (spec.headers && Object.keys(spec.headers).length > 0));
       const transport = new StreamableHTTPClientTransport(new URL(spec.url), {
         ...(spec.headers ? { requestInit: { headers: spec.headers } } : {}),
-        ...(useOAuth ? { authProvider: new VaultOAuthProvider(this.sharedDir, name, spec, false) } : {}),
+        ...(useOAuth
+          ? { authProvider: new VaultOAuthProvider(this.sharedDir, name, spec, false) }
+          : {}),
       });
       const client = new Client({ name: "rachel8", version: "1" }, { capabilities: {} });
       try {
         await client.connect(transport);
       } catch (error) {
-        await client.close().catch(() => {});
+        await client.close().catch(() => undefined);
         throw error;
       }
       this.clients.set(name, { client, transport, fingerprint });
@@ -195,8 +207,8 @@ export class McpHub {
     const names = Object.keys(connectors).sort();
     const servers: ExternalMcpServer[] = [];
     for (const name of names) {
-      const spec = connectors[name]!;
-      if (!spec.enabled) continue;
+      const spec = connectors[name];
+      if (!spec?.enabled) continue;
       if (spec.type === "fluso") {
         const creds = await loadFlusoCredentials(this.sharedDir);
         if (!creds?.token) continue;
@@ -221,7 +233,11 @@ export class McpHub {
     if (!spec) throw new Error(`Connector "${name}" is not configured.`);
     if (!spec.enabled) throw new Error(`Connector "${name}" is disabled.`);
     if (spec.type === "fluso") {
-      const probe = await withTimeout(probeFlusoConnector(this.sharedDir, spec), PROBE_TIMEOUT_MS, `${name} probe`);
+      const probe = await withTimeout(
+        probeFlusoConnector(this.sharedDir, spec),
+        PROBE_TIMEOUT_MS,
+        `${name} probe`,
+      );
       return {
         tools: FLUSO_MCP_TOOLS.length,
         apps: probe.apps.filter((a) => a.status === "connected").map((a) => a.display_name),
@@ -231,49 +247,69 @@ export class McpHub {
     return { tools: res.tools.length };
   }
 
+  private async probeFlusoCapability(
+    name: string,
+    spec: Extract<Awaited<ReturnType<typeof loadConnectors>>[string], { type: "fluso" }>,
+  ): Promise<ConnectorCapability> {
+    const creds = await loadFlusoCredentials(this.sharedDir);
+    if (!creds?.token) return { name, type: "fluso", status: "auth_required" };
+    try {
+      const probe = await withTimeout(
+        probeFlusoConnector(this.sharedDir, spec),
+        PROBE_TIMEOUT_MS,
+        `${name} probe`,
+      );
+      return {
+        name,
+        type: "fluso",
+        status: "connected",
+        tools: FLUSO_MCP_TOOLS.length,
+        apps: probe.apps.filter((a) => a.status === "connected").map((a) => a.display_name),
+      };
+    } catch (error) {
+      return { name, type: "fluso", status: "error", error: errorMessage(error) };
+    }
+  }
+
+  private async probeHttpCapability(
+    name: string,
+    spec: HttpConnectorSpec,
+  ): Promise<ConnectorCapability> {
+    const state = await loadOAuthState(this.sharedDir, name);
+    if (!isHttpConnectorReady(spec, state)) {
+      return { name, type: "http", status: state.pending ? "pending" : "auth_required" };
+    }
+    try {
+      const res = await withTimeout(
+        this.listHttpTools(name),
+        PROBE_TIMEOUT_MS,
+        `${name} listTools`,
+      );
+      return {
+        name,
+        type: "http",
+        status: "connected",
+        tools: res.tools.length,
+        ...(state.expiresAt ? { expiresAt: new Date(state.expiresAt).toISOString() } : {}),
+      };
+    } catch (error) {
+      return {
+        name,
+        type: "http",
+        status: error instanceof UnauthorizedError ? "auth_required" : "error",
+        error: errorMessage(error),
+      };
+    }
+  }
+
   async capabilities(): Promise<ConnectorCapability[]> {
     const connectors = await loadConnectors(this.sharedDir);
     const entries = Object.entries(connectors).sort(([a], [b]) => a.localeCompare(b));
     return Promise.all(
-      entries.map(async ([name, spec]): Promise<ConnectorCapability> => {
-        if (!spec.enabled) return { name, type: spec.type, status: "disabled" };
-        if (spec.type === "fluso") {
-          const creds = await loadFlusoCredentials(this.sharedDir);
-          if (!creds?.token) return { name, type: "fluso", status: "auth_required" };
-          try {
-            const probe = await withTimeout(probeFlusoConnector(this.sharedDir, spec), PROBE_TIMEOUT_MS, `${name} probe`);
-            return {
-              name,
-              type: "fluso",
-              status: "connected",
-              tools: FLUSO_MCP_TOOLS.length,
-              apps: probe.apps.filter((a) => a.status === "connected").map((a) => a.display_name),
-            };
-          } catch (error) {
-            return { name, type: "fluso", status: "error", error: errorMessage(error) };
-          }
-        }
-        const state = await loadOAuthState(this.sharedDir, name);
-        if (!isHttpConnectorReady(spec, state)) {
-          return { name, type: "http", status: state.pending ? "pending" : "auth_required" };
-        }
-        try {
-          const res = await withTimeout(this.listHttpTools(name), PROBE_TIMEOUT_MS, `${name} listTools`);
-          return {
-            name,
-            type: "http",
-            status: "connected",
-            tools: res.tools.length,
-            ...(state.expiresAt ? { expiresAt: new Date(state.expiresAt).toISOString() } : {}),
-          };
-        } catch (error) {
-          return {
-            name,
-            type: "http",
-            status: error instanceof UnauthorizedError ? "auth_required" : "error",
-            error: errorMessage(error),
-          };
-        }
+      entries.map(([name, spec]): Promise<ConnectorCapability> => {
+        if (!spec.enabled) return Promise.resolve({ name, type: spec.type, status: "disabled" });
+        if (spec.type === "fluso") return this.probeFlusoCapability(name, spec);
+        return this.probeHttpCapability(name, spec);
       }),
     );
   }

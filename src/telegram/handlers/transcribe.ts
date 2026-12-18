@@ -1,6 +1,6 @@
 import { basename } from "node:path";
-import { logger } from "../../lib/logger.ts";
 import { errorMessage } from "../../lib/errors.ts";
+import { logger } from "../../lib/logger.ts";
 
 const STT_PROVIDER = (process.env["STT_PROVIDER"] ?? "groq").toLowerCase();
 

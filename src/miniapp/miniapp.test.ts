@@ -14,6 +14,50 @@ import type { HubSnapshot } from "./types.ts";
 
 const TEST_BOT_TOKEN = "123456789:AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQrr";
 const OWNER_ID = 424242;
+const LINE_SPLIT_RE = /\r?\n/;
+
+function parseHubSseBlock(block: string): HubSnapshot | null {
+  const dataLine = block.split(LINE_SPLIT_RE).find((line) => line.startsWith("data:"));
+  return dataLine ? (JSON.parse(dataLine.slice(5).trim()) as HubSnapshot) : null;
+}
+
+function createSseClient(res: Response, abort: AbortController) {
+  if (!res.body) throw new Error("Missing SSE response body");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  async function nextEvent(timeoutMs = 3_000): Promise<HubSnapshot> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const idx = buffer.indexOf("\n\n");
+      if (idx !== -1) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const parsed = parseHubSseBlock(block);
+        if (parsed) return parsed;
+        continue;
+      }
+      const chunk = await Promise.race([
+        reader.read(),
+        Bun.sleep(deadline - Date.now()).then(() => {
+          throw new Error("Timed out waiting for SSE event");
+        }),
+      ]);
+      if (chunk.done) throw new Error("SSE stream closed unexpectedly");
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+    throw new Error("Timed out waiting for SSE event");
+  }
+
+  return {
+    nextEvent,
+    close: async () => {
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+    },
+  };
+}
 
 function signInitData(
   userId: number | string,
@@ -149,13 +193,29 @@ describe("createMiniAppServer", () => {
 
     const store = new WorkStore(":memory:");
     stores.push(store);
-    store.add("morning-check", "reminder", { message: "Ping" }, { cron: "0 8 * * *", timezone: "Europe/Rome" });
+    store.add(
+      "morning-check",
+      "reminder",
+      { message: "Ping" },
+      { cron: "0 8 * * *", timezone: "Europe/Rome" },
+    );
     const chief = store.enqueue("telegram", String(OWNER_ID), { messages: [] });
     store.claim("telegram");
-    manageWorker(store, chief.id, { action: "start", name: "done-worker", prompt: "Finished task", maxTurns: 2 });
-    const doneRun = store.claim("task")!;
+    manageWorker(store, chief.id, {
+      action: "start",
+      name: "done-worker",
+      prompt: "Finished task",
+      maxTurns: 2,
+    });
+    const doneRun = store.claim("task");
+    if (!doneRun) throw new Error("Expected claimed worker run");
     store.finish(doneRun.id, "succeeded", { text: "All done" });
-    manageWorker(store, chief.id, { action: "start", name: "live-worker", prompt: "Active task", maxTurns: 2 });
+    manageWorker(store, chief.id, {
+      action: "start",
+      name: "live-worker",
+      prompt: "Active task",
+      maxTurns: 2,
+    });
     store.claim("task");
 
     let mockVoiceUsed = 42_000;
@@ -245,7 +305,9 @@ describe("createMiniAppServer", () => {
     expect(snapshot.status.voice.quota?.remaining).toBe(158_000);
     expect(snapshot.status.tasks.map((task) => task.name)).toEqual(["morning-check"]);
     expect(snapshot.status.workers.map((worker) => worker.name)).toEqual(["live-worker"]);
-    expect(snapshot.status.connectors.find((item) => item.name === "fluso")?.state).toBe("connected");
+    expect(snapshot.status.connectors.find((item) => item.name === "fluso")?.state).toBe(
+      "connected",
+    );
 
     // Verify live SSE initial push + immediate file-change push
     const abort = new AbortController();
@@ -256,36 +318,8 @@ describe("createMiniAppServer", () => {
     expect(sseRes.status).toBe(200);
     expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
 
-    const reader = sseRes.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    async function nextHubEvent(timeoutMs = 3_000): Promise<HubSnapshot> {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const idx = buffer.indexOf("\n\n");
-        if (idx !== -1) {
-          const block = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-          const dataLine = block
-            .split(/\r?\n/)
-            .find((line) => line.startsWith("data:"));
-          if (dataLine) return JSON.parse(dataLine.slice(5).trim()) as HubSnapshot;
-          continue;
-        }
-        const chunk = await Promise.race([
-          reader.read(),
-          Bun.sleep(deadline - Date.now()).then(() => {
-            throw new Error("Timed out waiting for SSE event");
-          }),
-        ]);
-        if (chunk.done) throw new Error("SSE stream closed unexpectedly");
-        buffer += decoder.decode(chunk.value, { stream: true });
-      }
-      throw new Error("Timed out waiting for SSE event");
-    }
-
-    const firstEvent = await nextHubEvent();
+    const sseClient = createSseClient(sseRes, abort);
+    const firstEvent = await sseClient.nextEvent();
     expect(firstEvent.todos.openCount).toBe(1);
 
     await writeFile(
@@ -294,17 +328,16 @@ describe("createMiniAppServer", () => {
       "utf8",
     );
 
-    const secondEvent = await nextHubEvent();
+    const secondEvent = await sseClient.nextEvent();
     expect(secondEvent.todos.openCount).toBe(2);
     expect(secondEvent.todos.sections[0]?.items).toContain("Live pushed item");
 
     mockVoiceUsed = 55_000;
-    const thirdEvent = await nextHubEvent();
+    const thirdEvent = await sseClient.nextEvent();
     expect(thirdEvent.status.voice.quota?.used).toBe(55_000);
     expect(thirdEvent.status.voice.quota?.remaining).toBe(145_000);
 
-    abort.abort();
-    await reader.cancel().catch(() => {});
+    await sseClient.close();
   });
 
   test("watches rachel.db/settings/connectors via fs.watch and broadcasts multi-client changes without losing updates", async () => {
@@ -346,38 +379,7 @@ describe("createMiniAppServer", () => {
       const abort = new AbortController();
       const res = await fetch(`${base}/api/events`, { headers: validHeader, signal: abort.signal });
       expect(res.status).toBe(200);
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const nextEvent = async (timeoutMs = 3_000): Promise<HubSnapshot> => {
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-          const idx = buffer.indexOf("\n\n");
-          if (idx !== -1) {
-            const block = buffer.slice(0, idx);
-            buffer = buffer.slice(idx + 2);
-            const dataLine = block.split(/\r?\n/).find((line) => line.startsWith("data:"));
-            if (dataLine) return JSON.parse(dataLine.slice(5).trim()) as HubSnapshot;
-            continue;
-          }
-          const chunk = await Promise.race([
-            reader.read(),
-            Bun.sleep(deadline - Date.now()).then(() => {
-              throw new Error("Timed out waiting for SSE event");
-            }),
-          ]);
-          if (chunk.done) throw new Error("SSE stream closed unexpectedly");
-          buffer += decoder.decode(chunk.value, { stream: true });
-        }
-        throw new Error("Timed out waiting for SSE event");
-      };
-      return {
-        nextEvent,
-        close: async () => {
-          abort.abort();
-          await reader.cancel().catch(() => {});
-        },
-      };
+      return createSseClient(res, abort);
     };
 
     const clientA = await openClient();

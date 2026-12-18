@@ -15,22 +15,29 @@ export const ELEVENLABS_QUOTA_TIMEOUT_MS = 5_000;
 export const MAX_SPEAK_CHARS = 15_000;
 
 const ITALIAN_HINT = /\b(il|la|le|gli|del|della|per|che|con|non|sono|nel|sul|alla|dei|degli)\b/i;
+const INLINE_CODE_RE = /`([^`]+)`/g;
+const BOLD_ASTERISK_RE = /\*\*([^*]+)\*\*/g;
+const BOLD_UNDERSCORE_RE = /__([^_]+)__/g;
+const TOK_PER_SEC_RE = /\btok\/(?:sec|s)\b/gi;
+const CALL_PARENS_RE = /\b([A-Za-z_]\w*)\(\)/g;
+const TICKET_ID_RE = /\b([A-Z]{2,5})-(\d{2,5})\b/g;
+const WHITESPACE_SPLIT_RE = /(\s+)/;
+const HYPHENATED_WORD_RE = /(?<=[A-Za-z]{2,})-(?=[A-Za-z]{2,})/g;
+const MULTI_SPACE_RE = /[ \t]{2,}/g;
 
 export function normalizeSpeechText(rawText: string): string {
   const tokUnit = ITALIAN_HINT.test(rawText) ? "token al secondo" : "tokens per second";
   return rawText
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/\btok\/(?:sec|s)\b/gi, tokUnit)
-    .replace(/\b([A-Za-z_]\w*)\(\)/g, "$1")
-    .replace(/\b([A-Z]{2,5})-(\d{2,5})\b/g, "$1 $2")
-    .split(/(\s+)/)
-    .map((part) =>
-      part.includes("://") ? part : part.replace(/(?<=[A-Za-z]{2,})-(?=[A-Za-z]{2,})/g, " "),
-    )
+    .replace(INLINE_CODE_RE, "$1")
+    .replace(BOLD_ASTERISK_RE, "$1")
+    .replace(BOLD_UNDERSCORE_RE, "$1")
+    .replace(TOK_PER_SEC_RE, tokUnit)
+    .replace(CALL_PARENS_RE, "$1")
+    .replace(TICKET_ID_RE, "$1 $2")
+    .split(WHITESPACE_SPLIT_RE)
+    .map((part) => (part.includes("://") ? part : part.replace(HYPHENATED_WORD_RE, " ")))
     .join("")
-    .replace(/[ \t]{2,}/g, " ")
+    .replace(MULTI_SPACE_RE, " ")
     .trim();
 }
 
@@ -179,7 +186,7 @@ export async function getCachedElevenLabsQuota(
   const current = now();
   const cached = quotaCache.get(sharedDir);
   if (cached && current < cached.expiresAt) return cached.value;
-  if (cached?.inflight) return cached.inflight;
+  if (cached && cached.inflight !== null) return cached.inflight;
 
   let apiKey: string;
   try {
@@ -284,7 +291,7 @@ export async function renderVoiceTrack(
     filters.push(
       `[${ambIdx}:a]highpass=f=90,lowpass=f=4500,volume=+18.0dB,afade=t=in:d=0.15[amb]`,
       `[${voiceLabel}]adelay=180|180,apad=pad_dur=0.25[v]`,
-      `[v][amb]amix=inputs=2:duration=first:normalize=0[out]`,
+      "[v][amb]amix=inputs=2:duration=first:normalize=0[out]",
     );
     mapLabel = "[out]";
   }
@@ -306,7 +313,7 @@ export async function renderVoiceTrack(
   return (await proc.exited) === 0 && (await Bun.file(outputPath).exists());
 }
 
-export async function mixAmbientAudio(
+export function mixAmbientAudio(
   rawVoicePath: string,
   ambientPath: string,
   outputPath: string,
@@ -346,28 +353,45 @@ export interface SynthesizedSpeechChunks {
   creditsUsed: number | null;
 }
 
-export async function synthesizeSpeech(
-  rawText: string,
-  options: SynthesizeOptions = {},
-): Promise<SynthesizedSpeech> {
+function validateSpeechText(rawText: string): string {
   const text = normalizeSpeechText(rawText);
   if (!text) throw new Error("Speech text cannot be empty");
   if (text.length > MAX_SPEAK_CHARS) {
     throw new Error(`Speech text exceeds ${MAX_SPEAK_CHARS} characters (${text.length})`);
   }
+  return text;
+}
+
+function buildSpeechPayload(
+  text: string,
+  modelId: string,
+  speed: number,
+  locators: PronunciationDictionaryLocator[],
+  previousRequestIds?: string[],
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = { text, model_id: modelId, voice_settings: { speed } };
+  if (locators.length > 0) payload["pronunciation_dictionary_locators"] = locators;
+  const prevIds = (previousRequestIds ?? []).filter(Boolean).slice(-3);
+  if (prevIds.length > 0 && modelId !== "eleven_v3") payload["previous_request_ids"] = prevIds;
+  return payload;
+}
+
+export async function synthesizeSpeech(
+  rawText: string,
+  options: SynthesizeOptions = {},
+): Promise<SynthesizedSpeech> {
+  const text = validateSpeechText(rawText);
   const apiKey = options.apiKey?.trim() || (await loadElevenLabsKey(options.sharedDir));
   const voiceId =
-    options.voiceId?.trim() || Bun.env["ELEVENLABS_VOICE_ID"]?.trim() || DEFAULT_ELEVENLABS_VOICE_ID;
+    options.voiceId?.trim() ||
+    Bun.env["ELEVENLABS_VOICE_ID"]?.trim() ||
+    DEFAULT_ELEVENLABS_VOICE_ID;
   const modelId = resolveElevenLabsModelId(options.modelId);
   const speed = resolveSpeed(options.speed);
   const locators =
     options.pronunciationLocators ?? (await loadPronunciationLocators(options.sharedDir));
   const fetcher = options.fetchImpl ?? fetch;
-
-  const payload: Record<string, unknown> = { text, model_id: modelId, voice_settings: { speed } };
-  if (locators.length > 0) payload["pronunciation_dictionary_locators"] = locators;
-  const prevIds = (options.previousRequestIds ?? []).filter(Boolean).slice(-3);
-  if (prevIds.length > 0 && modelId !== "eleven_v3") payload["previous_request_ids"] = prevIds;
+  const payload = buildSpeechPayload(text, modelId, speed, locators, options.previousRequestIds);
 
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${ELEVENLABS_OUTPUT_FORMAT}`;
   const response = await fetcher(url, {
@@ -383,12 +407,14 @@ export async function synthesizeSpeech(
   });
   if (!response.ok) {
     const detail = (await response.text().catch(() => "")).slice(0, 200);
-    throw new Error(`ElevenLabs TTS failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`);
+    throw new Error(
+      `ElevenLabs TTS failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`,
+    );
   }
   const audio = new Uint8Array(await response.arrayBuffer());
   if (audio.byteLength < 16) throw new Error("ElevenLabs returned empty audio");
   const costHeader = response.headers.get("character-cost");
-  const parsedCost = costHeader !== null ? Number(costHeader) : Number.NaN;
+  const parsedCost = costHeader === null ? Number.NaN : Number(costHeader);
   const creditsUsed = Number.isFinite(parsedCost) ? parsedCost : null;
   const requestId = response.headers.get("request-id")?.trim() || null;
   return { audio, requestId, voiceId, modelId, speed, characters: text.length, creditsUsed };
@@ -398,11 +424,7 @@ export async function synthesizeSpeechChunks(
   rawText: string,
   options: SynthesizeOptions = {},
 ): Promise<SynthesizedSpeechChunks> {
-  const text = normalizeSpeechText(rawText);
-  if (!text) throw new Error("Speech text cannot be empty");
-  if (text.length > MAX_SPEAK_CHARS) {
-    throw new Error(`Speech text exceeds ${MAX_SPEAK_CHARS} characters (${text.length})`);
-  }
+  const text = validateSpeechText(rawText);
   const parts = splitSpeechChunks(text, options.chunkChars ?? ELEVENLABS_CHUNK_CHARS);
   const chunks: Uint8Array[] = [];
   const requestIds: string[] = [];
@@ -424,14 +446,54 @@ export async function synthesizeSpeechChunks(
     meta ??= { voiceId: res.voiceId, modelId: res.modelId, speed: res.speed };
   }
 
+  if (!meta) throw new Error("No speech chunks were synthesized");
   return {
     chunks,
-    voiceId: meta!.voiceId,
-    modelId: meta!.modelId,
-    speed: meta!.speed,
+    voiceId: meta.voiceId,
+    modelId: meta.modelId,
+    speed: meta.speed,
     characters: text.length,
     creditsUsed: hasCredits ? totalCredits : null,
   };
+}
+
+async function materializeVoiceFile(
+  chunks: Uint8Array[],
+  dir: string,
+  id: string,
+  finalPath: string,
+  ambientPath: string | null,
+): Promise<{ deliveredPath: string; ambientMixed: boolean }> {
+  const singleChunk = chunks.length === 1 ? chunks[0] : undefined;
+  if (singleChunk && !ambientPath) {
+    await Bun.write(finalPath, singleChunk);
+    return { deliveredPath: finalPath, ambientMixed: false };
+  }
+
+  const tempPaths: string[] = [];
+  let deliveredPath = finalPath;
+  let ambientMixed = false;
+  try {
+    for (const [index, chunk] of chunks.entries()) {
+      const chunkPath = join(dir, `voice-${id}-chunk-${index}.ogg`);
+      await Bun.write(chunkPath, chunk);
+      tempPaths.push(chunkPath);
+    }
+    if (ambientPath) {
+      ambientMixed = await renderVoiceTrack(tempPaths, ambientPath, finalPath).catch(() => false);
+    }
+    if (!ambientMixed) {
+      if (tempPaths.length === 1) {
+        deliveredPath = tempPaths.pop() ?? finalPath;
+      } else {
+        const joined = await renderVoiceTrack(tempPaths, null, finalPath).catch(() => false);
+        if (!joined) throw new Error("Failed to concatenate synthesized voice chunks with ffmpeg");
+      }
+    }
+    return { deliveredPath, ambientMixed };
+  } finally {
+    await Promise.all(tempPaths.map((p) => unlink(p).catch(() => undefined)));
+  }
 }
 
 export async function speakToOwner(
@@ -448,34 +510,13 @@ export async function speakToOwner(
   const id = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
   const finalPath = join(dir, `voice-${id}.ogg`);
   const ambientPath = await resolveAmbientPath();
-  const tempPaths: string[] = [];
-  let deliveredPath = finalPath;
-  let ambientMixed = false;
-
-  try {
-    if (result.chunks.length === 1 && !ambientPath) {
-      await Bun.write(finalPath, result.chunks[0]!);
-    } else {
-      for (let i = 0; i < result.chunks.length; i++) {
-        const chunkPath = join(dir, `voice-${id}-chunk-${i}.ogg`);
-        await Bun.write(chunkPath, result.chunks[i]!);
-        tempPaths.push(chunkPath);
-      }
-      if (ambientPath) {
-        ambientMixed = await renderVoiceTrack(tempPaths, ambientPath, finalPath).catch(() => false);
-      }
-      if (!ambientMixed) {
-        if (tempPaths.length === 1) {
-          deliveredPath = tempPaths.pop()!;
-        } else {
-          const joined = await renderVoiceTrack(tempPaths, null, finalPath).catch(() => false);
-          if (!joined) throw new Error("Failed to concatenate synthesized voice chunks with ffmpeg");
-        }
-      }
-    }
-  } finally {
-    await Promise.all(tempPaths.map((p) => unlink(p).catch(() => {})));
-  }
+  const { deliveredPath, ambientMixed } = await materializeVoiceFile(
+    result.chunks,
+    dir,
+    id,
+    finalPath,
+    ambientPath,
+  );
 
   const messageId = await sendArtifact(env.OWNER_TELEGRAM_USER_ID, deliveredPath, options.caption);
   invalidateElevenLabsQuotaCache(env.SHARED_FOLDER_PATH);

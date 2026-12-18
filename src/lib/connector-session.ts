@@ -4,8 +4,10 @@ import { getMcpHub, type McpHub } from "./mcp-hub.ts";
 import { beginConnectorOAuth, completeConnectorOAuth, OAUTH_PENDING_TTL_MS } from "./mcp-oauth.ts";
 import {
   BUILTIN_CONNECTORS,
+  type ConnectorSpec,
   clearPendingOAuth,
   DEFAULT_FLUSO_BASE_URL,
+  type HttpConnectorSpec,
   isAllowedConnectorUrl,
   isHttpConnectorReady,
   loadConnectors,
@@ -14,8 +16,6 @@ import {
   normalizeConnectorName,
   saveFlusoCredentials,
   upsertConnector,
-  type ConnectorSpec,
-  type HttpConnectorSpec,
 } from "./mcp-store.ts";
 
 const FLUSO_ROUTED_APPS = new Set([
@@ -31,12 +31,14 @@ const FLUSO_ROUTED_APPS = new Set([
   "gslides",
 ]);
 
+const WHITESPACE_RE = /\s+/;
+
 export function normalizeConnector(value?: string): string | null {
   return normalizeConnectorName(value);
 }
 
 function parseConnectArgs(raw?: string): { name: string; arg?: string } | null {
-  const parts = (raw ?? "").trim().split(/\s+/).filter(Boolean);
+  const parts = (raw ?? "").trim().split(WHITESPACE_RE).filter(Boolean);
   if (parts.length === 0 || parts.length > 2) return null;
   const name = normalizeConnectorName(parts[0]);
   if (!name) return null;
@@ -85,8 +87,7 @@ export async function startConnectorSession(
   }
   if (parsed.name === "fluso") {
     const existing = (await loadConnectors(sharedDir))["fluso"];
-    const baseUrl =
-      existing?.type === "fluso" ? existing.baseUrl : DEFAULT_FLUSO_BASE_URL;
+    const baseUrl = existing?.type === "fluso" ? existing.baseUrl : DEFAULT_FLUSO_BASE_URL;
     if (parsed.arg) {
       await saveFlusoCredentials(sharedDir, { baseUrl, token: parsed.arg });
     }
@@ -117,24 +118,18 @@ export async function startConnectorSession(
     `${parsed.name} authorization is ready (provider-agnostic; works on Antigravity, Codex and Claude Code).`,
     flow.authorizationUrl,
     `After approving, your browser will redirect to ${flow.redirectUri} (which may fail to load — that is expected). Copy the complete URL from the address bar and send:`,
-    `/connector_callback <complete URL>`,
+    "/connector_callback <complete URL>",
     `Use /connector_cancel ${parsed.name} to abort.`,
   ].join("\n\n");
 }
 
-async function findMatchingPending(
+async function collectMatchingPendingCandidates(
   sharedDir: string,
-  callbackUrl: string,
-): Promise<{ name: string; spec: HttpConnectorSpec } | null> {
-  let parsed: URL;
-  try {
-    parsed = new URL(callbackUrl.trim());
-  } catch {
-    throw new Error("That is not a valid OAuth callback URL.");
-  }
-  const stateParam = parsed.searchParams.get("state");
-  const connectors = await loadConnectors(sharedDir);
-  const candidates: Array<{ name: string; spec: HttpConnectorSpec; stateMatch: boolean }> = [];
+  connectors: Record<string, ConnectorSpec>,
+  parsed: URL,
+  stateParam: string | null,
+): Promise<{ name: string; spec: HttpConnectorSpec; stateMatch: boolean }[]> {
+  const candidates: { name: string; spec: HttpConnectorSpec; stateMatch: boolean }[] = [];
   for (const [name, spec] of Object.entries(connectors)) {
     if (spec.type !== "http") continue;
     const oauth = await loadOAuthState(sharedDir, name);
@@ -148,10 +143,14 @@ async function findMatchingPending(
       });
     }
   }
-  const exact = candidates.find((c) => c.stateMatch);
-  if (exact) return { name: exact.name, spec: exact.spec };
-  if (candidates.length === 1) return { name: candidates[0]!.name, spec: candidates[0]!.spec };
-  const allPending: Array<{ name: string; spec: HttpConnectorSpec }> = [];
+  return candidates;
+}
+
+async function findSingleActivePending(
+  sharedDir: string,
+  connectors: Record<string, ConnectorSpec>,
+): Promise<{ name: string; spec: HttpConnectorSpec } | null> {
+  const allPending: { name: string; spec: HttpConnectorSpec }[] = [];
   for (const [name, spec] of Object.entries(connectors)) {
     if (spec.type !== "http") continue;
     const oauth = await loadOAuthState(sharedDir, name);
@@ -159,7 +158,32 @@ async function findMatchingPending(
       allPending.push({ name, spec });
     }
   }
-  return allPending.length === 1 ? allPending[0]! : null;
+  const only = allPending.length === 1 ? allPending[0] : undefined;
+  return only ?? null;
+}
+
+async function findMatchingPending(
+  sharedDir: string,
+  callbackUrl: string,
+): Promise<{ name: string; spec: HttpConnectorSpec } | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(callbackUrl.trim());
+  } catch {
+    throw new Error("That is not a valid OAuth callback URL.");
+  }
+  const connectors = await loadConnectors(sharedDir);
+  const candidates = await collectMatchingPendingCandidates(
+    sharedDir,
+    connectors,
+    parsed,
+    parsed.searchParams.get("state"),
+  );
+  const exact = candidates.find((c) => c.stateMatch);
+  if (exact) return { name: exact.name, spec: exact.spec };
+  const single = candidates.length === 1 ? candidates[0] : undefined;
+  if (single) return { name: single.name, spec: single.spec };
+  return findSingleActivePending(sharedDir, connectors);
 }
 
 export async function submitConnectorCallback(
@@ -200,6 +224,38 @@ export async function cancelConnectorSession(
   return `Cancelled pending authorization for: ${cancelled.join(", ")}.`;
 }
 
+function describeReadyHttpAuth(
+  spec: HttpConnectorSpec,
+  state: Awaited<ReturnType<typeof loadOAuthState>>,
+): string {
+  if (spec.noAuth) return "no auth";
+  if (spec.headers && Object.keys(spec.headers).length > 0) return "static headers";
+  return state.tokens?.refresh_token ? "OAuth connected (refresh token saved)" : "OAuth connected";
+}
+
+async function formatConnectorStatusLine(
+  sharedDir: string,
+  name: string,
+  spec: ConnectorSpec | undefined,
+): Promise<string> {
+  if (!spec) return `${name}: preset available (run /connector_connect ${name})`;
+  if (!spec.enabled) return `${name} (${spec.type}): disabled`;
+  if (spec.type === "fluso") {
+    const creds = await loadFlusoCredentials(sharedDir);
+    return creds?.token
+      ? `${name} (fluso): developer token saved (Gmail, Slack, Google Workspace via Fluso Cloud)`
+      : `${name} (fluso): token required (run /connector_connect fluso <token>)`;
+  }
+  const state = await loadOAuthState(sharedDir, name);
+  if (isHttpConnectorReady(spec, state)) {
+    return `${name} (http): ${describeReadyHttpAuth(spec, state)}`;
+  }
+  if (state.pending && Date.now() - state.pending.createdAt <= OAUTH_PENDING_TTL_MS) {
+    return `${name} (http): authorization pending (send /connector_callback <URL>)`;
+  }
+  return `${name} (http): authorization required (run /connector_connect ${name})`;
+}
+
 export async function getConnectorStatusMessage(
   value?: string,
   sharedDir = env.SHARED_FOLDER_PATH,
@@ -214,39 +270,7 @@ export async function getConnectorStatusMessage(
     : [...new Set([...Object.keys(connectors), ...Object.keys(BUILTIN_CONNECTORS)])].sort();
   const lines: string[] = [];
   for (const name of names) {
-    const spec = connectors[name];
-    if (!spec) {
-      lines.push(`${name}: preset available (run /connector_connect ${name})`);
-      continue;
-    }
-    if (!spec.enabled) {
-      lines.push(`${name} (${spec.type}): disabled`);
-      continue;
-    }
-    if (spec.type === "fluso") {
-      const creds = await loadFlusoCredentials(sharedDir);
-      lines.push(
-        creds?.token
-          ? `${name} (fluso): developer token saved (Gmail, Slack, Google Workspace via Fluso Cloud)`
-          : `${name} (fluso): token required (run /connector_connect fluso <token>)`,
-      );
-      continue;
-    }
-    const state = await loadOAuthState(sharedDir, name);
-    if (isHttpConnectorReady(spec, state)) {
-      const authKind = spec.noAuth
-        ? "no auth"
-        : spec.headers && Object.keys(spec.headers).length > 0
-          ? "static headers"
-          : state.tokens?.refresh_token
-            ? "OAuth connected (refresh token saved)"
-            : "OAuth connected";
-      lines.push(`${name} (http): ${authKind}`);
-    } else if (state.pending && Date.now() - state.pending.createdAt <= OAUTH_PENDING_TTL_MS) {
-      lines.push(`${name} (http): authorization pending (send /connector_callback <URL>)`);
-    } else {
-      lines.push(`${name} (http): authorization required (run /connector_connect ${name})`);
-    }
+    lines.push(await formatConnectorStatusLine(sharedDir, name, connectors[name]));
   }
   return lines.join("\n") || "No connectors configured.";
 }

@@ -1,15 +1,17 @@
-import { writeFile, mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { BotContext } from "../bot.ts";
 import { env } from "../../config/env.ts";
 import { logger } from "../../lib/logger.ts";
+import type { BotContext } from "../bot.ts";
 
 const DOWNLOADS_DIR = join(env.SHARED_FOLDER_PATH, "telegram-files");
+const UNSAFE_FILENAME_RE = /[^A-Za-z0-9._ -]/g;
+const LEADING_DOTS_RE = /^\.+/;
 
 export function safeTelegramFileName(fileName: string): string {
   const safeName = basename(fileName)
-    .replace(/[^A-Za-z0-9._ -]/g, "_")
-    .replace(/^\.+/, "")
+    .replace(UNSAFE_FILENAME_RE, "_")
+    .replace(LEADING_DOTS_RE, "")
     .trim();
   return safeName || "file";
 }

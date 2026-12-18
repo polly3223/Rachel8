@@ -1,16 +1,13 @@
-const ANSI_RE = new RegExp(
-  "[\\u001B\\u009B][[\\]()#;?]*(?:(?:[a-zA-Z\\d]*(?:;[a-zA-Z\\d]*)*)?\\u0007|(?:\\d{1,4}(?:;\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~])",
-  "g",
-);
+const TRAILING_SPACE_RE = /[ \t]+\n/g;
+const MULTI_NEWLINE_RE = /\n{3,}/g;
 
 export function cleanTerminalOutput(text: string): string {
-  return text
-    .replace(ANSI_RE, "")
-    .replace(/\r/g, "")
-    .replace(/\u0008/g, "")
-    .replace(/\^D/g, "")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
+  return Bun.stripANSI(text)
+    .replaceAll("\r", "")
+    .replaceAll("\u0008", "")
+    .replaceAll("^D", "")
+    .replace(TRAILING_SPACE_RE, "\n")
+    .replace(MULTI_NEWLINE_RE, "\n\n")
     .trim();
 }
 

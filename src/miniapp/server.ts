@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, type FSWatcher, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { AIProvider } from "../ai/provider.ts";
@@ -80,7 +80,7 @@ async function buildStaticAssets(): Promise<StaticBundle> {
     }),
   ]);
 
-  if (!compiled.success || !compiled.outputs[0]) {
+  if (!(compiled.success && compiled.outputs[0])) {
     const details = compiled.logs.map((entry) => entry.message).join("; ");
     throw new Error(`Mini App client build failed: ${details || "no bundle output"}`);
   }
@@ -137,6 +137,10 @@ export async function createMiniAppServer(
     }
   }
 
+  const triggerRefresh = () => {
+    refreshAndBroadcast().catch(() => undefined);
+  };
+
   async function refreshAndBroadcast(): Promise<void> {
     if (closed || clients.size === 0) return;
     if (refreshRunning) {
@@ -156,7 +160,7 @@ export async function createMiniAppServer(
       refreshRunning = false;
       if (refreshPending && !closed && clients.size > 0) {
         refreshPending = false;
-        void refreshAndBroadcast();
+        triggerRefresh();
       }
     }
   }
@@ -165,7 +169,7 @@ export async function createMiniAppServer(
     if (watchDebounce) clearTimeout(watchDebounce);
     watchDebounce = setTimeout(() => {
       watchDebounce = null;
-      void refreshAndBroadcast();
+      triggerRefresh();
     }, 80);
   }
 
@@ -224,9 +228,7 @@ export async function createMiniAppServer(
       }
     }
 
-    pollTimer = setInterval(() => {
-      void refreshAndBroadcast();
-    }, pollIntervalMs);
+    pollTimer = setInterval(triggerRefresh, pollIntervalMs);
 
     heartbeatTimer = setInterval(() => {
       if (clients.size > 0) broadcastChunk(PING_CHUNK);
@@ -262,49 +264,98 @@ export async function createMiniAppServer(
     );
   }
 
+  function serveStaticAsset(pathname: string): Response | null {
+    if (pathname === "/health") {
+      return Response.json(
+        { ok: true },
+        { headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+      );
+    }
+    if (pathname === "/") {
+      return new Response(assets.html, {
+        headers: {
+          ...SECURITY_HEADERS,
+          "Content-Security-Policy": HTML_CSP,
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    if (pathname === "/styles.css") {
+      return new Response(assets.css, {
+        headers: {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/css; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    if (pathname === "/app.js") {
+      return new Response(assets.js, {
+        headers: {
+          ...SECURITY_HEADERS,
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    return null;
+  }
+
+  function createEventsResponse(req: Request): Response {
+    let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        activeController = controller;
+        clients.add(controller);
+        startLiveLoop();
+
+        const cleanup = () => {
+          removeClient(controller);
+          try {
+            controller.close();
+          } catch {
+            /* Already closed. */
+          }
+        };
+        req.signal.addEventListener("abort", cleanup, { once: true });
+
+        readSnapshot()
+          .then(({ snapshot, fingerprint }) => {
+            if (closed || !clients.has(controller)) return;
+            const changedForOthers = lastFingerprint !== "" && fingerprint !== lastFingerprint;
+            lastFingerprint = fingerprint;
+            if (changedForOthers) {
+              broadcastChunk(formatSseEvent("hub", snapshot));
+            } else {
+              controller.enqueue(formatSseEvent("hub", snapshot));
+            }
+          })
+          .catch((error) => {
+            logger.warn("Mini App initial snapshot failed", { error: String(error) });
+            cleanup();
+          });
+      },
+      cancel() {
+        if (activeController) removeClient(activeController);
+      },
+    });
+    return new Response(stream, { headers: SSE_HEADERS });
+  }
+
   const server = Bun.serve({
     hostname,
     port: options.port,
     idleTimeout: 0,
     async fetch(req) {
+      if (req.method !== "GET") {
+        return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
+      }
       const { pathname } = new URL(req.url);
+      const staticResponse = serveStaticAsset(pathname);
+      if (staticResponse) return staticResponse;
 
-      if (pathname === "/health" && req.method === "GET") {
-        return Response.json({ ok: true }, { headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } });
-      }
-
-      if (pathname === "/" && req.method === "GET") {
-        return new Response(assets.html, {
-          headers: {
-            ...SECURITY_HEADERS,
-            "Content-Security-Policy": HTML_CSP,
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        });
-      }
-
-      if (pathname === "/styles.css" && req.method === "GET") {
-        return new Response(assets.css, {
-          headers: {
-            ...SECURITY_HEADERS,
-            "Content-Type": "text/css; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        });
-      }
-
-      if (pathname === "/app.js" && req.method === "GET") {
-        return new Response(assets.js, {
-          headers: {
-            ...SECURITY_HEADERS,
-            "Content-Type": "application/javascript; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        });
-      }
-
-      if (pathname === "/api/hub" && req.method === "GET") {
+      if (pathname === "/api/hub") {
         const denied = authorize(req);
         if (denied) return denied;
         const { snapshot } = await readSnapshot();
@@ -313,49 +364,10 @@ export async function createMiniAppServer(
         });
       }
 
-      if (pathname === "/api/events" && req.method === "GET") {
+      if (pathname === "/api/events") {
         const denied = authorize(req);
         if (denied) return denied;
-
-        let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            activeController = controller;
-            clients.add(controller);
-            startLiveLoop();
-
-            const cleanup = () => {
-              removeClient(controller);
-              try {
-                controller.close();
-              } catch {
-                /* Already closed. */
-              }
-            };
-            req.signal.addEventListener("abort", cleanup, { once: true });
-
-            void readSnapshot()
-              .then(({ snapshot, fingerprint }) => {
-                if (closed || !clients.has(controller)) return;
-                const changedForOthers = lastFingerprint !== "" && fingerprint !== lastFingerprint;
-                lastFingerprint = fingerprint;
-                if (changedForOthers) {
-                  broadcastChunk(formatSseEvent("hub", snapshot));
-                } else {
-                  controller.enqueue(formatSseEvent("hub", snapshot));
-                }
-              })
-              .catch((error) => {
-                logger.warn("Mini App initial snapshot failed", { error: String(error) });
-                cleanup();
-              });
-          },
-          cancel() {
-            if (activeController) removeClient(activeController);
-          },
-        });
-
-        return new Response(stream, { headers: SSE_HEADERS });
+        return createEventsResponse(req);
       }
 
       return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });

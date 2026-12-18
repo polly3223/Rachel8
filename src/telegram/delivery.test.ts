@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { Message } from "grammy/types";
 import { GrammyError } from "grammy";
+import type { Message } from "grammy/types";
 import { sendChunks, sendText, telegram } from "./delivery.ts";
 
 const sent = spyOn(telegram, "sendMessage");
@@ -16,7 +16,8 @@ afterAll(() => {
 
 test("plain login notifications preserve OAuth URLs and callback commands", async () => {
   sent.mockResolvedValue({ message_id: 1 } as Message.TextMessage);
-  const url = "https://mcp.linear.app/authorize?response_type=code&client_id=client_id&code_challenge=a_b&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback%2Fa_b";
+  const url =
+    "https://mcp.linear.app/authorize?response_type=code&client_id=client_id&code_challenge=a_b&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback%2Fa_b";
   const prompt = `Linear authorization is ready.\n${url}\n/connector_callback <complete URL>`;
   await sendChunks(1, prompt, false);
   expect(sent).toHaveBeenCalledTimes(1);
@@ -26,7 +27,7 @@ test("plain login notifications preserve OAuth URLs and callback commands", asyn
 });
 
 test("rich tables and code over the old limit are delivered intact with one receipt", async () => {
-  const table = "| Model | Result |\n| --- | --- |\n" + "| Example | **Passed** |\n".repeat(200);
+  const table = `| Model | Result |\n| --- | --- |\n${"| Example | **Passed** |\n".repeat(200)}`;
   const text = `## Results\n\n${table}\n\n\`\`\`ts\nconst ready = true;\n\`\`\``;
   await sendChunks(1, text);
   expect(rich).toHaveBeenCalledTimes(1);
@@ -36,9 +37,18 @@ test("rich tables and code over the old limit are delivered intact with one rece
 
 test("formatting rejection falls back to one rich paragraph, even above 4096 characters", async () => {
   const text = "| invalid |".repeat(500);
-  rich.mockRejectedValueOnce(new GrammyError("invalid formatting", {
-    ok: false, error_code: 400, description: "Bad Request: can't parse rich message",
-  }, "sendRichMessage", {}));
+  rich.mockRejectedValueOnce(
+    new GrammyError(
+      "invalid formatting",
+      {
+        ok: false,
+        error_code: 400,
+        description: "Bad Request: can't parse rich message",
+      },
+      "sendRichMessage",
+      {},
+    ),
+  );
   expect(await sendText(1, text)).toBe(2);
   expect(rich).toHaveBeenCalledTimes(2);
   expect(rich.mock.calls[1]).toEqual([1, { blocks: [{ type: "paragraph", text }] }]);
@@ -47,9 +57,24 @@ test("formatting rejection falls back to one rich paragraph, even above 4096 cha
 
 test.each([
   new Error("connection lost after send"),
-  new GrammyError("rate limited", { ok: false, error_code: 429, description: "Too Many Requests" }, "sendRichMessage", {}),
-  new GrammyError("server error", { ok: false, error_code: 500, description: "rich message failed" }, "sendRichMessage", {}),
-  new GrammyError("unknown chat", { ok: false, error_code: 400, description: "Bad Request: chat not found" }, "sendRichMessage", {}),
+  new GrammyError(
+    "rate limited",
+    { ok: false, error_code: 429, description: "Too Many Requests" },
+    "sendRichMessage",
+    {},
+  ),
+  new GrammyError(
+    "server error",
+    { ok: false, error_code: 500, description: "rich message failed" },
+    "sendRichMessage",
+    {},
+  ),
+  new GrammyError(
+    "unknown chat",
+    { ok: false, error_code: 400, description: "Bad Request: chat not found" },
+    "sendRichMessage",
+    {},
+  ),
 ])("delivery failures propagate without a second send: %s", async (error) => {
   rich.mockRejectedValueOnce(error);
   await expect(sendText(1, "**Hello**")).rejects.toThrow(error);

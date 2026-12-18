@@ -1,4 +1,3 @@
-import type { BotContext } from "../bot.ts";
 import { commandArg } from "../../lib/command.ts";
 import {
   cancelConnectorSession,
@@ -8,6 +7,7 @@ import {
 } from "../../lib/connector-session.ts";
 import { errorMessage } from "../../lib/errors.ts";
 import { logger } from "../../lib/logger.ts";
+import type { BotContext } from "../bot.ts";
 import { sendChunks } from "../delivery.ts";
 
 async function replyPlain(ctx: BotContext, action: () => Promise<string>): Promise<void> {

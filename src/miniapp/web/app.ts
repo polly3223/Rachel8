@@ -54,7 +54,11 @@ function lockNativeViewportZoom(): void {
       const now = Date.now();
       if (now - lastTouchEnd <= 320) {
         const target = event.target as HTMLElement | null;
-        if (!target?.closest("button, a, input, textarea, select, [role='tab'], .todo-text, #done-list")) {
+        if (
+          !target?.closest(
+            "button, a, input, textarea, select, [role='tab'], .todo-text, #done-list",
+          )
+        ) {
           event.preventDefault();
         }
       }
@@ -174,7 +178,7 @@ function bindDisclosure(button: HTMLButtonElement, body: HTMLDivElement): void {
 bindDisclosure(doneToggle, doneBody);
 bindDisclosure(recentToggle, recentBody);
 
-const tabs: Array<{ id: TabId; button: HTMLButtonElement; panel: HTMLDivElement }> = [
+const tabs: { id: TabId; button: HTMLButtonElement; panel: HTMLDivElement }[] = [
   { id: "todos", button: tabTodos, panel: panelTodos },
   { id: "status", button: tabStatus, panel: panelStatus },
 ];
@@ -251,10 +255,13 @@ function showBanner(message: string | null): void {
   banner.textContent = message;
 }
 
+const INLINE_MD_TOKEN_RE = /(\*\*[\s\S]+?\*\*|`[^`]+`|\*[^*\n]+\*)/g;
+const TIER_SPLIT_RE = /[_\s-]+/;
+const LINE_SPLIT_RE = /\r?\n/;
+
 function appendInlineMarkdown(parent: Node, text: string): void {
-  const tokenRegex = /(\*\*[\s\S]+?\*\*|`[^`]+`|\*[^*\n]+\*)/g;
   let lastIndex = 0;
-  for (const match of text.matchAll(tokenRegex)) {
+  for (const match of text.matchAll(INLINE_MD_TOKEN_RE)) {
     const start = match.index ?? 0;
     if (start > lastIndex) {
       parent.appendChild(document.createTextNode(text.slice(lastIndex, start)));
@@ -339,7 +346,7 @@ function formatCount(value: number): string {
 function formatTierLabel(tier: string): string {
   if (!tier) return "n/d";
   return tier
-    .split(/[_\s-]+/)
+    .split(TIER_SPLIT_RE)
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
@@ -396,7 +403,11 @@ function createEmptyRow(text: string): HTMLLIElement {
   return li;
 }
 
-function createStatusRow(title: string, subtitle: string, badge: { label: string; tone: string }): HTMLLIElement {
+function createStatusRow(
+  title: string,
+  subtitle: string,
+  badge: { label: string; tone: string },
+): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "status-row";
 
@@ -427,9 +438,9 @@ let hasRendered = false;
 let lastTodosJson = "";
 let todoRenderSeq = 0;
 let lastEffort = "";
-let lastEngineValues = new Map<string, string>();
+const lastEngineValues = new Map<string, string>();
 let lastVoiceKey = "";
-let lastVoiceCells = new Map<string, string>();
+const lastVoiceCells = new Map<string, string>();
 let lastActiveJson = "";
 let lastWorkersJson = "";
 let lastTasksJson = "";
@@ -460,9 +471,13 @@ interface ReconcileListOptions<T> {
   exitClass?: (key: string, row: HTMLLIElement) => "live-exit" | "live-exit-done";
 }
 
+function forceReflow(element: HTMLElement): number {
+  return element.offsetHeight;
+}
+
 function triggerFlash(element: HTMLElement): void {
   element.classList.remove("live-flash");
-  void element.offsetWidth;
+  forceReflow(element);
   element.classList.add("live-flash");
   element.addEventListener("animationend", () => element.classList.remove("live-flash"), {
     once: true,
@@ -485,8 +500,129 @@ async function waitForExitAnimations(elements: HTMLElement[]): Promise<void> {
   if (running.length === 0) return;
   await Promise.race([
     Promise.allSettled(running.map((animation) => animation.finished)),
-    new Promise<void>((resolve) => window.setTimeout(resolve, 650)),
+    new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 650);
+    }),
   ]);
+}
+
+function cancelRevivedClosings(
+  elements: HTMLElement[],
+  nextKeys: Set<string>,
+  dataKey: string,
+): void {
+  for (const el of elements) {
+    const key = el.dataset[dataKey] ?? "";
+    if (el.dataset["closing"] === "1" && nextKeys.has(key)) {
+      el.removeAttribute("data-closing");
+      el.classList.remove("live-exit", "live-exit-done");
+    }
+  }
+}
+
+async function exitRemovedRows<T>(
+  list: HTMLUListElement,
+  allRemoved: HTMLLIElement[],
+  seq: number,
+  options: Pick<ReconcileListOptions<T>, "isLiveUpdate" | "exitClass">,
+): Promise<boolean> {
+  const newlyExiting = allRemoved.filter((row) => row.dataset["closing"] !== "1");
+  if (allRemoved.length > 0 && options.isLiveUpdate) {
+    for (const row of newlyExiting) {
+      row.dataset["closing"] = "1";
+      const cls = options.exitClass
+        ? options.exitClass(row.dataset["liveKey"] ?? "", row)
+        : "live-exit";
+      row.classList.remove("live-new", "live-flash");
+      row.classList.add(cls);
+    }
+    if (newlyExiting.length > 0) forceReflow(list);
+    await waitForExitAnimations(allRemoved);
+    if (listSeq.get(list) !== seq) return false;
+  }
+  for (const row of allRemoved) row.remove();
+  return true;
+}
+
+function renderEmptyListState(list: HTMLUListElement, emptyText: string | undefined): void {
+  if (!emptyText) {
+    list.replaceChildren();
+    return;
+  }
+  const currentEmpty = list.querySelector<HTMLLIElement>(":scope > li[data-empty='1']");
+  if (!currentEmpty || currentEmpty.textContent !== emptyText || list.children.length !== 1) {
+    list.replaceChildren(createEmptyRow(emptyText));
+  }
+}
+
+function indexLiveRows(list: HTMLUListElement): Map<string, HTMLLIElement> {
+  const byKey = new Map<string, HTMLLIElement>();
+  for (const child of [...list.children]) {
+    if (
+      child instanceof HTMLLIElement &&
+      child.dataset["liveKey"] &&
+      child.dataset["closing"] !== "1"
+    ) {
+      byKey.set(child.dataset["liveKey"], child);
+    }
+  }
+  return byKey;
+}
+
+function updateExistingListRow<T>(
+  list: HTMLUListElement,
+  existing: HTMLLIElement,
+  spec: LiveItemSpec<T>,
+  anchorIndex: number,
+  options: Pick<ReconcileListOptions<T>, "isLiveUpdate" | "createRow">,
+): boolean {
+  const targetAtPos = list.children[anchorIndex] ?? null;
+  if (targetAtPos !== existing) list.insertBefore(existing, targetAtPos);
+  if (existing.dataset["liveHash"] === spec.hash) return false;
+  const fresh = options.createRow(spec.data);
+  existing.className = fresh.className;
+  existing.replaceChildren(...fresh.childNodes);
+  existing.dataset["liveHash"] = spec.hash;
+  if (options.isLiveUpdate) triggerFlash(existing);
+  return true;
+}
+
+function syncOrderedListRows<T>(
+  list: HTMLUListElement,
+  items: LiveItemSpec<T>[],
+  byKey: Map<string, HTMLLIElement>,
+  options: Pick<ReconcileListOptions<T>, "isLiveUpdate" | "createRow">,
+): { added: number; updated: number } {
+  let added = 0;
+  let updated = 0;
+  for (const [anchorIndex, spec] of items.entries()) {
+    const existing = byKey.get(spec.key);
+    if (existing) {
+      if (updateExistingListRow(list, existing, spec, anchorIndex, options)) updated += 1;
+      continue;
+    }
+    const fresh = options.createRow(spec.data);
+    fresh.dataset["liveKey"] = spec.key;
+    fresh.dataset["liveHash"] = spec.hash;
+    if (options.isLiveUpdate) fresh.classList.add("live-new");
+    list.insertBefore(fresh, list.children[anchorIndex] ?? null);
+    added += 1;
+  }
+  return { added, updated };
+}
+
+function sweepStaleLiveElements(
+  container: HTMLElement,
+  nextKeys: Set<string>,
+  dataKey: string,
+): void {
+  for (const child of [...container.children]) {
+    if (!(child instanceof HTMLElement)) continue;
+    const key = child.dataset[dataKey];
+    if (key && (!nextKeys.has(key) || child.dataset["closing"] === "1")) {
+      child.remove();
+    }
+  }
 }
 
 async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<ReconcileResult> {
@@ -500,46 +636,16 @@ async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<
       child instanceof HTMLLIElement && Boolean(child.dataset["liveKey"]),
   );
 
-  // If a previously exiting item re-appeared before removal, cancel its closing state
-  for (const row of existingRows) {
-    const key = row.dataset["liveKey"] ?? "";
-    if (row.dataset["closing"] === "1" && nextKeys.has(key)) {
-      delete row.dataset["closing"];
-      row.classList.remove("live-exit", "live-exit-done");
-    }
-  }
+  cancelRevivedClosings(existingRows, nextKeys, "liveKey");
 
-  // Track ALL rows absent from nextKeys — including already-closing rows from a superseded SSE
-  // pass — so rapid back-to-back updates can never orphan invisible closing nodes.
-  const allRemoved = existingRows.filter(
-    (row) => !nextKeys.has(row.dataset["liveKey"] ?? ""),
-  );
-  const newlyExiting = allRemoved.filter((row) => row.dataset["closing"] !== "1");
-
-  if (allRemoved.length > 0 && isLiveUpdate) {
-    for (const row of newlyExiting) {
-      row.dataset["closing"] = "1";
-      const cls = exitClass ? exitClass(row.dataset["liveKey"] ?? "", row) : "live-exit";
-      row.classList.remove("live-new", "live-flash");
-      row.classList.add(cls);
-    }
-    if (newlyExiting.length > 0) void list.offsetHeight;
-    await waitForExitAnimations(allRemoved);
-    if (listSeq.get(list) !== seq) {
-      return { added: 0, updated: 0, removed: 0, changed: false };
-    }
-  }
-  for (const row of allRemoved) row.remove();
+  // Track ALL rows absent from nextKeys, including already-closing rows from a superseded SSE
+  // pass, so rapid back-to-back updates can never orphan invisible closing nodes.
+  const allRemoved = existingRows.filter((row) => !nextKeys.has(row.dataset["liveKey"] ?? ""));
+  const stillCurrent = await exitRemovedRows(list, allRemoved, seq, { isLiveUpdate, exitClass });
+  if (!stillCurrent) return { added: 0, updated: 0, removed: 0, changed: false };
 
   if (items.length === 0) {
-    if (emptyText) {
-      const currentEmpty = list.querySelector<HTMLLIElement>(":scope > li[data-empty='1']");
-      if (!currentEmpty || currentEmpty.textContent !== emptyText || list.children.length !== 1) {
-        list.replaceChildren(createEmptyRow(emptyText));
-      }
-    } else {
-      list.replaceChildren();
-    }
+    renderEmptyListState(list, emptyText);
     return { added: 0, updated: 0, removed: allRemoved.length, changed: allRemoved.length > 0 };
   }
 
@@ -547,55 +653,16 @@ async function reconcileKeyedList<T>(options: ReconcileListOptions<T>): Promise<
     emptyEl.remove();
   }
 
-  const byKey = new Map<string, HTMLLIElement>();
-  for (const child of [...list.children]) {
-    if (child instanceof HTMLLIElement && child.dataset["liveKey"] && child.dataset["closing"] !== "1") {
-      byKey.set(child.dataset["liveKey"], child);
-    }
-  }
+  const byKey = indexLiveRows(list);
+  const { added, updated } = syncOrderedListRows(list, items, byKey, { isLiveUpdate, createRow });
+  sweepStaleLiveElements(list, nextKeys, "liveKey");
 
-  let added = 0;
-  let updated = 0;
-  let anchorIndex = 0;
-
-  for (const spec of items) {
-    const existing = byKey.get(spec.key);
-    if (existing) {
-      const targetAtPos = list.children[anchorIndex] ?? null;
-      if (targetAtPos !== existing) {
-        list.insertBefore(existing, targetAtPos);
-      }
-      if (existing.dataset["liveHash"] !== spec.hash) {
-        const fresh = createRow(spec.data);
-        existing.className = fresh.className;
-        existing.replaceChildren(...fresh.childNodes);
-        existing.dataset["liveHash"] = spec.hash;
-        if (isLiveUpdate) triggerFlash(existing);
-        updated += 1;
-      }
-    } else {
-      const fresh = createRow(spec.data);
-      fresh.dataset["liveKey"] = spec.key;
-      fresh.dataset["liveHash"] = spec.hash;
-      if (isLiveUpdate) fresh.classList.add("live-new");
-      list.insertBefore(fresh, list.children[anchorIndex] ?? null);
-      added += 1;
-    }
-    anchorIndex += 1;
-  }
-
-  // Final invariant sweep: no removed or stale closing row may survive in the DOM
-  for (const child of [...list.children]) {
-    if (
-      child instanceof HTMLLIElement &&
-      child.dataset["liveKey"] &&
-      (!nextKeys.has(child.dataset["liveKey"]) || child.dataset["closing"] === "1")
-    ) {
-      child.remove();
-    }
-  }
-
-  return { added, updated, removed: allRemoved.length, changed: added + updated + allRemoved.length > 0 };
+  return {
+    added,
+    updated,
+    removed: allRemoved.length,
+    changed: added + updated + allRemoved.length > 0,
+  };
 }
 
 function createTodoRow(item: string): HTMLLIElement {
@@ -656,6 +723,166 @@ function createTodoSectionCard(title: string, count: number): HTMLElement {
   return card;
 }
 
+function buildTodoItemSpecs(sectionTitle: string, items: string[]): LiveItemSpec<string>[] {
+  const seenHeads = new Map<string, number>();
+  return items.map((item) => {
+    const head = item.split("\n")[0] ?? item;
+    const dupIdx = seenHeads.get(head) ?? 0;
+    seenHeads.set(head, dupIdx + 1);
+    return {
+      key: dupIdx === 0 ? `${sectionTitle}\0${head}` : `${sectionTitle}\0${head}\0${dupIdx}`,
+      hash: item,
+      data: item,
+    };
+  });
+}
+
+async function exitRemovedSectionCards(
+  nextSectionTitles: Set<string>,
+  seq: number,
+  isLiveUpdate: boolean,
+  movedToDone: boolean,
+): Promise<{ stillCurrent: boolean; changed: boolean }> {
+  const existingCards = [...todosSections.children].filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && Boolean(child.dataset["sectionKey"]),
+  );
+  cancelRevivedClosings(existingCards, nextSectionTitles, "sectionKey");
+  const allRemovedCards = existingCards.filter(
+    (card) => !nextSectionTitles.has(card.dataset["sectionKey"] ?? ""),
+  );
+  const newlyExitingCards = allRemovedCards.filter((card) => card.dataset["closing"] !== "1");
+
+  let changed = false;
+  if (allRemovedCards.length > 0 && isLiveUpdate) {
+    for (const card of newlyExitingCards) {
+      card.dataset["closing"] = "1";
+      card.classList.remove("live-new", "live-flash");
+      card.classList.add(movedToDone ? "live-exit-done" : "live-exit");
+    }
+    if (newlyExitingCards.length > 0) forceReflow(todosSections);
+    await waitForExitAnimations(allRemovedCards);
+    if (seq !== todoRenderSeq) return { stillCurrent: false, changed: false };
+    changed = true;
+  }
+  for (const card of allRemovedCards) card.remove();
+  return { stillCurrent: true, changed };
+}
+
+function indexVisibleSectionCards(): Map<string, HTMLElement> {
+  const cardsByTitle = new Map<string, HTMLElement>();
+  for (const child of [...todosSections.children]) {
+    if (
+      child instanceof HTMLElement &&
+      child.dataset["sectionKey"] &&
+      child.dataset["closing"] !== "1"
+    ) {
+      cardsByTitle.set(child.dataset["sectionKey"], child);
+    }
+  }
+  return cardsByTitle;
+}
+
+function syncTodoSectionCard(
+  section: HubSnapshot["todos"]["sections"][number],
+  cardIdx: number,
+  cardsByTitle: Map<string, HTMLElement>,
+  isLiveUpdate: boolean,
+): { card: HTMLElement; isNewCard: boolean; cardChanged: boolean } {
+  const existing = cardsByTitle.get(section.title);
+  if (existing) {
+    const atPos = todosSections.children[cardIdx] ?? null;
+    if (atPos !== existing) todosSections.insertBefore(existing, atPos);
+    const countEl = existing.querySelector<HTMLSpanElement>(".card-count");
+    const nextCountText = String(section.items.length);
+    if (countEl && countEl.textContent !== nextCountText) {
+      countEl.textContent = nextCountText;
+      if (isLiveUpdate) triggerFlash(countEl);
+    }
+    return { card: existing, isNewCard: false, cardChanged: false };
+  }
+  const fresh = createTodoSectionCard(section.title, section.items.length);
+  if (isLiveUpdate) fresh.classList.add("live-new");
+  todosSections.insertBefore(fresh, todosSections.children[cardIdx] ?? null);
+  return { card: fresh, isNewCard: true, cardChanged: isLiveUpdate };
+}
+
+async function reconcileVisibleTodoSections(
+  visibleSections: HubSnapshot["todos"]["sections"],
+  nextSectionTitles: Set<string>,
+  seq: number,
+  isLiveUpdate: boolean,
+  movedToDone: boolean,
+): Promise<{ stillCurrent: boolean; changed: boolean }> {
+  if (visibleSections.length === 0) {
+    const existingEmpty = todosSections.querySelector(":scope > .empty-box");
+    if (!existingEmpty || todosSections.children.length !== 1) {
+      const empty = document.createElement("div");
+      empty.className = "empty-box";
+      empty.textContent = "Nessun to-do aperto";
+      todosSections.replaceChildren(empty);
+    }
+    return { stillCurrent: true, changed: false };
+  }
+
+  for (const emptyBox of todosSections.querySelectorAll(":scope > .empty-box")) {
+    emptyBox.remove();
+  }
+  const cardsByTitle = indexVisibleSectionCards();
+  const listJobs: Promise<ReconcileResult>[] = [];
+  let changed = false;
+
+  for (const [cardIdx, section] of visibleSections.entries()) {
+    const { card, isNewCard, cardChanged } = syncTodoSectionCard(
+      section,
+      cardIdx,
+      cardsByTitle,
+      isLiveUpdate,
+    );
+    if (cardChanged) changed = true;
+    const ul = card.querySelector<HTMLUListElement>("ul.item-list");
+    if (!ul) continue;
+    listJobs.push(
+      reconcileKeyedList({
+        list: ul,
+        items: buildTodoItemSpecs(section.title, section.items),
+        isLiveUpdate: isLiveUpdate && !isNewCard,
+        createRow: createTodoRow,
+        exitClass: () => (movedToDone ? "live-exit-done" : "live-exit"),
+      }),
+    );
+  }
+
+  const results = await Promise.all(listJobs);
+  if (seq !== todoRenderSeq) return { stillCurrent: false, changed: false };
+  if (results.some((res) => res.changed)) changed = true;
+  sweepStaleLiveElements(todosSections, nextSectionTitles, "sectionKey");
+  return { stillCurrent: true, changed };
+}
+
+async function renderRecentDone(
+  recentDone: string[],
+  seq: number,
+  isLiveUpdate: boolean,
+): Promise<{ stillCurrent: boolean; changed: boolean }> {
+  if (recentDone.length === 0) {
+    doneAccordion.hidden = true;
+    doneList.replaceChildren();
+    return { stillCurrent: true, changed: false };
+  }
+  doneAccordion.hidden = false;
+  doneSummary.textContent = `Completati di recente (${recentDone.length})`;
+  const doneRes = await reconcileKeyedList({
+    list: doneList,
+    items: recentDone.map((item) => ({ key: item, hash: item, data: item })),
+    isLiveUpdate,
+    createRow: createDoneRow,
+  });
+  if (seq !== todoRenderSeq) return { stillCurrent: false, changed: false };
+  if (isLiveUpdate && doneRes.added > 0) triggerFlash(doneToggle);
+  return { stillCurrent: true, changed: doneRes.changed };
+}
+
 async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
   const todosJson = JSON.stringify(snapshot.todos);
   if (todosJson === lastTodosJson) return false;
@@ -676,143 +903,34 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
   todosTabCount.textContent = String(todos.openCount);
   todosTabCount.hidden = false;
 
-  // Exit cards whose category disappeared completely (e.g. last item completed)
-  const existingCards = [...todosSections.children].filter(
-    (child): child is HTMLElement =>
-      child instanceof HTMLElement && Boolean(child.dataset["sectionKey"]),
+  const exitState = await exitRemovedSectionCards(
+    nextSectionTitles,
+    seq,
+    isLiveUpdate,
+    movedToDone,
   );
-  for (const card of existingCards) {
-    const sectionKey = card.dataset["sectionKey"] ?? "";
-    if (card.dataset["closing"] === "1" && nextSectionTitles.has(sectionKey)) {
-      delete card.dataset["closing"];
-      card.classList.remove("live-exit", "live-exit-done");
-    }
-  }
-  const allRemovedCards = existingCards.filter(
-    (card) => !nextSectionTitles.has(card.dataset["sectionKey"] ?? ""),
+  if (!exitState.stillCurrent) return false;
+
+  const sectionState = await reconcileVisibleTodoSections(
+    visibleSections,
+    nextSectionTitles,
+    seq,
+    isLiveUpdate,
+    movedToDone,
   );
-  const newlyExitingCards = allRemovedCards.filter((card) => card.dataset["closing"] !== "1");
+  if (!sectionState.stillCurrent) return false;
 
-  let anySectionChanged = false;
-  if (allRemovedCards.length > 0 && isLiveUpdate) {
-    for (const card of newlyExitingCards) {
-      card.dataset["closing"] = "1";
-      card.classList.remove("live-new", "live-flash");
-      card.classList.add(movedToDone ? "live-exit-done" : "live-exit");
-    }
-    if (newlyExitingCards.length > 0) void todosSections.offsetHeight;
-    await waitForExitAnimations(allRemovedCards);
-    if (seq !== todoRenderSeq) return false;
-    anySectionChanged = true;
-  }
-  for (const card of allRemovedCards) card.remove();
-
-  if (visibleSections.length === 0) {
-    const existingEmpty = todosSections.querySelector(":scope > .empty-box");
-    if (!existingEmpty || todosSections.children.length !== 1) {
-      const empty = document.createElement("div");
-      empty.className = "empty-box";
-      empty.textContent = "Nessun to-do aperto";
-      todosSections.replaceChildren(empty);
-    }
-  } else {
-    for (const emptyBox of todosSections.querySelectorAll(":scope > .empty-box")) {
-      emptyBox.remove();
-    }
-    const cardsByTitle = new Map<string, HTMLElement>();
-    for (const child of [...todosSections.children]) {
-      if (child instanceof HTMLElement && child.dataset["sectionKey"] && child.dataset["closing"] !== "1") {
-        cardsByTitle.set(child.dataset["sectionKey"], child);
-      }
-    }
-
-    const listJobs: Array<Promise<ReconcileResult>> = [];
-    let cardIdx = 0;
-    for (const section of visibleSections) {
-      let card = cardsByTitle.get(section.title);
-      const isNewCard = !card;
-      if (!card) {
-        card = createTodoSectionCard(section.title, section.items.length);
-        if (isLiveUpdate) {
-          card.classList.add("live-new");
-          anySectionChanged = true;
-        }
-        todosSections.insertBefore(card, todosSections.children[cardIdx] ?? null);
-      } else {
-        const atPos = todosSections.children[cardIdx] ?? null;
-        if (atPos !== card) todosSections.insertBefore(card, atPos);
-        const countEl = card.querySelector<HTMLSpanElement>(".card-count");
-        const nextCountText = String(section.items.length);
-        if (countEl && countEl.textContent !== nextCountText) {
-          countEl.textContent = nextCountText;
-          if (isLiveUpdate) triggerFlash(countEl);
-        }
-      }
-      cardIdx += 1;
-
-      const ul = card.querySelector<HTMLUListElement>("ul.item-list");
-      if (ul) {
-        const seenHeads = new Map<string, number>();
-        listJobs.push(
-          reconcileKeyedList({
-            list: ul,
-            items: section.items.map((item) => {
-              const head = item.split("\n")[0] ?? item;
-              const dupIdx = seenHeads.get(head) ?? 0;
-              seenHeads.set(head, dupIdx + 1);
-              return {
-                key: dupIdx === 0 ? `${section.title}\0${head}` : `${section.title}\0${head}\0${dupIdx}`,
-                hash: item,
-                data: item,
-              };
-            }),
-            isLiveUpdate: isLiveUpdate && !isNewCard,
-            createRow: createTodoRow,
-            exitClass: () => (movedToDone ? "live-exit-done" : "live-exit"),
-          }),
-        );
-      }
-    }
-    const results = await Promise.all(listJobs);
-    if (seq !== todoRenderSeq) return false;
-    if (results.some((res) => res.changed)) anySectionChanged = true;
-
-    // Final invariant sweep for section cards
-    for (const child of [...todosSections.children]) {
-      if (
-        child instanceof HTMLElement &&
-        child.dataset["sectionKey"] &&
-        (!nextSectionTitles.has(child.dataset["sectionKey"]) || child.dataset["closing"] === "1")
-      ) {
-        child.remove();
-      }
-    }
-  }
-
-  let doneChanged = false;
-  if (todos.recentDone.length > 0) {
-    doneAccordion.hidden = false;
-    doneSummary.textContent = `Completati di recente (${todos.recentDone.length})`;
-    const doneRes = await reconcileKeyedList({
-      list: doneList,
-      items: todos.recentDone.map((item) => ({ key: item, hash: item, data: item })),
-      isLiveUpdate,
-      createRow: createDoneRow,
-    });
-    if (seq !== todoRenderSeq) return false;
-    doneChanged = doneRes.changed;
-    if (isLiveUpdate && doneRes.added > 0) {
-      triggerFlash(doneToggle);
-    }
-  } else {
-    doneAccordion.hidden = true;
-    doneList.replaceChildren();
-  }
+  const doneState = await renderRecentDone(todos.recentDone, seq, isLiveUpdate);
+  if (!doneState.stillCurrent) return false;
 
   knownDoneKeys.clear();
   for (const key of todos.recentDone) knownDoneKeys.add(key);
 
-  const anyChange = anySectionChanged || doneChanged || (isLiveUpdate && prevOpenCount !== String(todos.openCount));
+  const anyChange =
+    exitState.changed ||
+    sectionState.changed ||
+    doneState.changed ||
+    (isLiveUpdate && prevOpenCount !== String(todos.openCount));
   if (isLiveUpdate && anyChange && activeTab !== "todos") {
     triggerFlash(todosTabCount.hidden ? tabTodos : todosTabCount);
   }
@@ -821,16 +939,23 @@ async function renderTodos(snapshot: HubSnapshot, isLiveUpdate: boolean): Promis
 }
 
 function renderRunItem(run: RunSummary): HTMLLIElement {
-  const prefix = run.workerId ? `Worker #${run.workerId}` : run.kind === "telegram" ? "Chat" : "Task";
-  const timeText = run.startedAt ? `avviato ${formatClock(run.startedAt)}` : `creato ${formatClock(run.createdAt)}`;
+  const prefix = run.workerId
+    ? `Worker #${run.workerId}`
+    : run.kind === "telegram"
+      ? "Chat"
+      : "Task";
+  const timeText = run.startedAt
+    ? `avviato ${formatClock(run.startedAt)}`
+    : `creato ${formatClock(run.createdAt)}`;
   const subtitle = `${run.activity} (${timeText})`;
   return createStatusRow(`${prefix} #${run.id}`, subtitle, stateBadge(run.state));
 }
 
 function renderWorkerItem(worker: WorkerSummary): HTMLLIElement {
-  const badge = worker.stopped && worker.state !== "succeeded"
-    ? { label: "Fermato", tone: "" }
-    : stateBadge(worker.state);
+  const badge =
+    worker.stopped && worker.state !== "succeeded"
+      ? { label: "Fermato", tone: "" }
+      : stateBadge(worker.state);
   const parts = [`turni ${worker.turns}/${worker.maxTurns}`];
   if (worker.activity && worker.activity !== worker.state) parts.push(worker.activity);
   return createStatusRow(worker.name, parts.join(" · "), badge);
@@ -852,51 +977,70 @@ function renderConnectorItem(connector: ConnectorSummary): HTMLLIElement {
 function renderRecentRunItem(run: RunSummary): HTMLLIElement {
   const li = document.createElement("li");
   const badge = stateBadge(run.state);
-  const kindLabel = run.workerId ? `Worker #${run.workerId}` : run.kind === "telegram" ? "Chat" : "Task";
+  const kindLabel = run.workerId
+    ? `Worker #${run.workerId}`
+    : run.kind === "telegram"
+      ? "Chat"
+      : "Task";
   li.textContent = `#${run.id} (${kindLabel}) · ${badge.label} · ${formatClock(run.createdAt)}`;
   return li;
 }
 
-function syncMetaGrid(
-  grid: HTMLDivElement,
-  cells: Array<{ key: string; label: string; value: string }>,
-  lastValues: Map<string, string>,
-  isLiveUpdate: boolean,
-): boolean {
-  let changed = false;
+function createMetaCell(cell: { key: string; label: string; value: string }): HTMLDivElement {
+  const box = document.createElement("div");
+  box.className = "meta-cell";
+  box.dataset["cellKey"] = cell.key;
+  const lbl = document.createElement("span");
+  lbl.className = "meta-label";
+  lbl.textContent = cell.label;
+  const val = document.createElement("span");
+  val.className = "meta-value";
+  val.textContent = cell.value;
+  val.title = cell.value;
+  box.append(lbl, val);
+  return box;
+}
+
+function indexMetaCells(grid: HTMLDivElement): Map<string, HTMLDivElement> {
   const existingCells = new Map<string, HTMLDivElement>();
   for (const child of [...grid.children]) {
     if (child instanceof HTMLDivElement && child.dataset["cellKey"]) {
       existingCells.set(child.dataset["cellKey"], child);
     }
   }
+  return existingCells;
+}
+
+function updateMetaCell(
+  box: HTMLDivElement,
+  prevVal: string | undefined,
+  nextVal: string,
+  isLiveUpdate: boolean,
+): boolean {
+  if (prevVal === nextVal) return false;
+  const val = box.querySelector<HTMLSpanElement>(".meta-value");
+  if (val) {
+    val.textContent = nextVal;
+    val.title = nextVal;
+  }
+  if (!(isLiveUpdate && prevVal !== undefined)) return false;
+  triggerFlash(box);
+  return true;
+}
+
+function syncMetaGrid(
+  grid: HTMLDivElement,
+  cells: { key: string; label: string; value: string }[],
+  lastValues: Map<string, string>,
+  isLiveUpdate: boolean,
+): boolean {
+  let changed = false;
+  const existingCells = indexMetaCells(grid);
   for (const cell of cells) {
     const prevVal = lastValues.get(cell.key);
-    let box = existingCells.get(cell.key);
-    if (!box) {
-      box = document.createElement("div");
-      box.className = "meta-cell";
-      box.dataset["cellKey"] = cell.key;
-      const lbl = document.createElement("span");
-      lbl.className = "meta-label";
-      lbl.textContent = cell.label;
-      const val = document.createElement("span");
-      val.className = "meta-value";
-      val.textContent = cell.value;
-      val.title = cell.value;
-      box.append(lbl, val);
-      grid.appendChild(box);
-    } else if (prevVal !== cell.value) {
-      const val = box.querySelector<HTMLSpanElement>(".meta-value");
-      if (val) {
-        val.textContent = cell.value;
-        val.title = cell.value;
-      }
-      if (isLiveUpdate && prevVal !== undefined) {
-        triggerFlash(box);
-        changed = true;
-      }
-    }
+    const box = existingCells.get(cell.key);
+    if (!box) grid.appendChild(createMetaCell(cell));
+    else if (updateMetaCell(box, prevVal, cell.value, isLiveUpdate)) changed = true;
     lastValues.set(cell.key, cell.value);
   }
   return changed;
@@ -946,48 +1090,17 @@ function renderVoiceSection(voice: VoiceStatus, isLiveUpdate: boolean): boolean 
   return cellsChanged;
 }
 
-async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
-  const { status } = snapshot;
-  statusLoading.hidden = true;
-  statusContent.hidden = false;
+function syncCountLabel(el: HTMLSpanElement, nextText: string, isLiveUpdate: boolean): void {
+  const prev = el.textContent;
+  el.textContent = nextText;
+  if (isLiveUpdate && prev !== nextText) triggerFlash(el);
+}
 
-  const activeTotal = status.activeRuns.length;
-  if (activeTotal > 0) {
-    statusTabCount.textContent = String(activeTotal);
-    statusTabCount.hidden = false;
-  } else {
-    statusTabCount.hidden = true;
-  }
-
-  let anyChanged = false;
-
-  // 1. Effort pill (pinpoint)
-  if (status.effort !== lastEffort) {
-    const prev = lastEffort;
-    lastEffort = status.effort;
-    effortPill.textContent = `Effort: ${status.effort}`;
-    if (isLiveUpdate && prev !== "") {
-      triggerFlash(effortPill);
-      anyChanged = true;
-    }
-  }
-
-  // 2. Engine grid cells (pinpoint per cell)
-  const connectedCount = status.connectors.filter((item) => item.state === "connected").length;
-  const cells = [
-    { key: "provider", label: "Provider", value: status.provider },
-    { key: "model", label: "Modello", value: status.model },
-    { key: "connectors", label: "Connettori", value: `${connectedCount}/${status.connectors.length}` },
-  ];
-  if (syncMetaGrid(engineGrid, cells, lastEngineValues, isLiveUpdate)) {
-    anyChanged = true;
-  }
-
-  // 2b. Voice / ElevenLabs monthly credits
-  if (renderVoiceSection(status.voice, isLiveUpdate)) {
-    anyChanged = true;
-  }
-
+function enqueueStatusListJobs(
+  status: HubSnapshot["status"],
+  connectedCount: number,
+  isLiveUpdate: boolean,
+): Promise<boolean>[] {
   const succeededRecentRunIds = new Set(
     status.recentRuns.filter((run) => run.state === "succeeded").map((run) => String(run.id)),
   );
@@ -996,18 +1109,12 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
       .filter((run) => run.state === "succeeded" && run.workerId !== null)
       .map((run) => String(run.workerId)),
   );
+  const jobs: Promise<boolean>[] = [];
 
-  const jobs: Array<Promise<boolean>> = [];
-
-  // 3. Active runs
   const activeJson = JSON.stringify(status.activeRuns);
   if (activeJson !== lastActiveJson) {
     lastActiveJson = activeJson;
-    const prevCount = activeCount.textContent;
-    activeCount.textContent = String(status.activeRuns.length);
-    if (isLiveUpdate && prevCount !== String(status.activeRuns.length)) {
-      triggerFlash(activeCount);
-    }
+    syncCountLabel(activeCount, String(status.activeRuns.length), isLiveUpdate);
     jobs.push(
       reconcileKeyedList({
         list: activeList,
@@ -1024,15 +1131,10 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     );
   }
 
-  // 4. Workers
   const workersJson = JSON.stringify(status.workers);
   if (workersJson !== lastWorkersJson) {
     lastWorkersJson = workersJson;
-    const prevCount = workersCount.textContent;
-    workersCount.textContent = String(status.workers.length);
-    if (isLiveUpdate && prevCount !== String(status.workers.length)) {
-      triggerFlash(workersCount);
-    }
+    syncCountLabel(workersCount, String(status.workers.length), isLiveUpdate);
     jobs.push(
       reconcileKeyedList({
         list: workersList,
@@ -1049,15 +1151,10 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     );
   }
 
-  // 5. Scheduled tasks
   const tasksJson = JSON.stringify(status.tasks);
   if (tasksJson !== lastTasksJson) {
     lastTasksJson = tasksJson;
-    const prevCount = tasksCount.textContent;
-    tasksCount.textContent = String(status.tasks.length);
-    if (isLiveUpdate && prevCount !== String(status.tasks.length)) {
-      triggerFlash(tasksCount);
-    }
+    syncCountLabel(tasksCount, String(status.tasks.length), isLiveUpdate);
     jobs.push(
       reconcileKeyedList({
         list: tasksList,
@@ -1073,15 +1170,10 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     );
   }
 
-  // 6. Connectors
   const connectorsJson = JSON.stringify(status.connectors);
   if (connectorsJson !== lastConnectorsJson) {
     lastConnectorsJson = connectorsJson;
-    const nextConnCount = `${connectedCount}/${status.connectors.length}`;
-    if (isLiveUpdate && connectorsCount.textContent !== nextConnCount) {
-      triggerFlash(connectorsCount);
-    }
-    connectorsCount.textContent = nextConnCount;
+    syncCountLabel(connectorsCount, `${connectedCount}/${status.connectors.length}`, isLiveUpdate);
     jobs.push(
       reconcileKeyedList({
         list: connectorsList,
@@ -1097,33 +1189,74 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     );
   }
 
-  // 7. Recent runs
-  const recentJson = JSON.stringify(status.recentRuns);
-  if (recentJson !== lastRecentJson) {
-    lastRecentJson = recentJson;
-    if (status.recentRuns.length > 0) {
-      recentAccordion.hidden = false;
-      recentSummary.textContent = `Ultimi turni (${status.recentRuns.length})`;
-      jobs.push(
-        reconcileKeyedList({
-          list: recentList,
-          items: status.recentRuns.map((run) => ({
-            key: String(run.id),
-            hash: `${run.state}|${run.activity}|${run.createdAt}`,
-            data: run,
-          })),
-          isLiveUpdate,
-          createRow: renderRecentRunItem,
-        }).then((res) => {
-          if (isLiveUpdate && res.added > 0) triggerFlash(recentToggle);
-          return res.changed;
-        }),
-      );
-    } else {
-      recentAccordion.hidden = true;
-      recentList.replaceChildren();
+  return jobs;
+}
+
+function enqueueRecentRunsJob(
+  recentRuns: RunSummary[],
+  isLiveUpdate: boolean,
+): Promise<boolean> | null {
+  const recentJson = JSON.stringify(recentRuns);
+  if (recentJson === lastRecentJson) return null;
+  lastRecentJson = recentJson;
+  if (recentRuns.length === 0) {
+    recentAccordion.hidden = true;
+    recentList.replaceChildren();
+    return null;
+  }
+  recentAccordion.hidden = false;
+  recentSummary.textContent = `Ultimi turni (${recentRuns.length})`;
+  return reconcileKeyedList({
+    list: recentList,
+    items: recentRuns.map((run) => ({
+      key: String(run.id),
+      hash: `${run.state}|${run.activity}|${run.createdAt}`,
+      data: run,
+    })),
+    isLiveUpdate,
+    createRow: renderRecentRunItem,
+  }).then((res) => {
+    if (isLiveUpdate && res.added > 0) triggerFlash(recentToggle);
+    return res.changed;
+  });
+}
+
+async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promise<boolean> {
+  const { status } = snapshot;
+  statusLoading.hidden = true;
+  statusContent.hidden = false;
+
+  const activeTotal = status.activeRuns.length;
+  statusTabCount.hidden = activeTotal === 0;
+  if (activeTotal > 0) statusTabCount.textContent = String(activeTotal);
+
+  let anyChanged = false;
+  if (status.effort !== lastEffort) {
+    const prev = lastEffort;
+    lastEffort = status.effort;
+    effortPill.textContent = `Effort: ${status.effort}`;
+    if (isLiveUpdate && prev !== "") {
+      triggerFlash(effortPill);
+      anyChanged = true;
     }
   }
+
+  const connectedCount = status.connectors.filter((item) => item.state === "connected").length;
+  const cells = [
+    { key: "provider", label: "Provider", value: status.provider },
+    { key: "model", label: "Modello", value: status.model },
+    {
+      key: "connectors",
+      label: "Connettori",
+      value: `${connectedCount}/${status.connectors.length}`,
+    },
+  ];
+  if (syncMetaGrid(engineGrid, cells, lastEngineValues, isLiveUpdate)) anyChanged = true;
+  if (renderVoiceSection(status.voice, isLiveUpdate)) anyChanged = true;
+
+  const jobs = enqueueStatusListJobs(status, connectedCount, isLiveUpdate);
+  const recentJob = enqueueRecentRunsJob(status.recentRuns, isLiveUpdate);
+  if (recentJob !== null) jobs.push(recentJob);
 
   const sectionChanges = await Promise.all(jobs);
   if (sectionChanges.some(Boolean)) anyChanged = true;
@@ -1139,14 +1272,11 @@ function renderSnapshot(snapshot: HubSnapshot): void {
   showBanner(null);
   const isLiveUpdate = hasRendered;
   hasRendered = true;
-  void Promise.all([
-    renderStatus(snapshot, isLiveUpdate),
-    renderTodos(snapshot, isLiveUpdate),
-  ]).then(([statusChanged, todosChanged]) => {
-    if (isLiveUpdate && (todosChanged || statusChanged)) {
-      pulseHaptic();
-    }
-  });
+  Promise.all([renderStatus(snapshot, isLiveUpdate), renderTodos(snapshot, isLiveUpdate)])
+    .then(([statusChanged, todosChanged]) => {
+      if (isLiveUpdate && (todosChanged || statusChanged)) pulseHaptic();
+    })
+    .catch(() => undefined);
   const parts: string[] = [];
   const syncedClock = formatClock(snapshot.generatedAt);
   if (syncedClock) parts.push(`sync ${syncedClock}`);
@@ -1179,15 +1309,53 @@ function stopStream(): void {
   }
 }
 
+function startStream(): void {
+  connectStream().catch(() => undefined);
+}
+
 function scheduleReconnect(): void {
   if (document.visibilityState === "hidden") return;
   if (reconnectTimer !== null) return;
   setConnectionState("connecting", "Riconnessione...");
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = null;
-    void connectStream();
+    startStream();
   }, reconnectDelayMs);
   reconnectDelayMs = Math.min(reconnectDelayMs * 2, 10_000);
+}
+
+function processSseBlock(rawBlock: string): void {
+  let eventName = "message";
+  const dataLines: string[] = [];
+  for (const line of rawBlock.split(LINE_SPLIT_RE)) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("event:")) eventName = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+  }
+  if (eventName === "hub" && dataLines.length > 0) {
+    renderSnapshot(JSON.parse(dataLines.join("\n")) as HubSnapshot);
+  }
+}
+
+async function consumeSseStream(
+  body: ReadableStream<Uint8Array>,
+  armStaleWatchdog: () => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    armStaleWatchdog();
+    buffer += decoder.decode(value, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      processSseBlock(buffer.slice(0, boundary));
+      buffer = buffer.slice(boundary + 2);
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
 }
 
 async function connectStream(): Promise<void> {
@@ -1236,56 +1404,23 @@ async function connectStream(): Promise<void> {
       return;
     }
 
-    if (!response.ok || !response.body) {
+    if (!(response.ok && response.body)) {
       throw new Error(`HTTP ${response.status}`);
     }
 
     reconnectDelayMs = 1000;
     setConnectionState("live", "Live");
     armStaleWatchdog();
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      armStaleWatchdog();
-      buffer += decoder.decode(value, { stream: true });
-
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1) {
-        const rawBlock = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        boundary = buffer.indexOf("\n\n");
-
-        let eventName = "message";
-        const dataLines: string[] = [];
-        for (const line of rawBlock.split(/\r?\n/)) {
-          if (!line || line.startsWith(":")) continue;
-          if (line.startsWith("event:")) eventName = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-        }
-        if (eventName === "hub" && dataLines.length > 0) {
-          const parsed = JSON.parse(dataLines.join("\n")) as HubSnapshot;
-          renderSnapshot(parsed);
-        }
-      }
-    }
+    await consumeSseStream(response.body, armStaleWatchdog);
 
     clearStaleTimer();
     if (streamAbort === controller) streamAbort = null;
-    if (!controller.signal.aborted) {
-      scheduleReconnect();
-    }
+    if (!controller.signal.aborted) scheduleReconnect();
   } catch (error) {
     clearStaleTimer();
     if (streamAbort === controller) streamAbort = null;
     if (controller.signal.aborted) return;
-    if (error instanceof Error) {
-      setConnectionState("connecting", "Offline");
-    }
+    if (error instanceof Error) setConnectionState("connecting", "Offline");
     scheduleReconnect();
   }
 }
@@ -1293,7 +1428,7 @@ async function connectStream(): Promise<void> {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     reconnectDelayMs = 1000;
-    void connectStream();
+    startStream();
   } else {
     stopStream();
   }
@@ -1302,22 +1437,22 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pageshow", (event) => {
   if (event.persisted || streamAbort === null) {
     reconnectDelayMs = 1000;
-    void connectStream();
+    startStream();
   }
 });
 
 window.addEventListener("focus", () => {
   if (document.visibilityState === "visible" && streamAbort === null) {
     reconnectDelayMs = 1000;
-    void connectStream();
+    startStream();
   }
 });
 
 window.addEventListener("online", () => {
   reconnectDelayMs = 1000;
-  void connectStream();
+  startStream();
 });
 
 window.addEventListener("pagehide", stopStream);
 
-void connectStream();
+startStream();

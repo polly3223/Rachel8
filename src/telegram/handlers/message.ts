@@ -1,18 +1,25 @@
 import type { Message } from "grammy/types";
-import type { BotContext } from "../bot.ts";
-import { env } from "../../config/env.ts";
+import { steerConversation } from "../../ai/index.ts";
 import type { AIProvider } from "../../ai/provider.ts";
 import { getStore } from "../../ai/session-store.ts";
-import { steerConversation } from "../../ai/index.ts";
+import type { Input } from "../../ai/turn.ts";
+import { env } from "../../config/env.ts";
+import { redactRecord } from "../../lib/memory.ts";
+import type { BotContext } from "../bot.ts";
+import { telegram } from "../delivery.ts";
 import { downloadTelegramFile } from "./file.ts";
 import { transcribeAudio } from "./transcribe.ts";
-import { telegram } from "../delivery.ts";
-import { redactRecord } from "../../lib/memory.ts";
-import type { Input } from "../../ai/turn.ts";
 
 export const NATIVE_AUDIO_MAX_SECONDS = 600;
 export const NATIVE_VIDEO_MAX_SECONDS = 300;
 export const NATIVE_MEDIA_MAX_BYTES = 15 * 1024 * 1024;
+
+const DOC_IMAGE_RE = /\.(png|jpe?g|webp)$/i;
+const DOC_AUDIO_RE = /\.(ogg|opus|mp3|m4a|wav|aac|flac)$/i;
+const AUDIO_MIME_RE = /^audio\//i;
+const DOC_VIDEO_RE = /\.(mp4|mov|webm|m4v)$/i;
+const VIDEO_MIME_RE = /^video\//i;
+const STEER_INACTIVE_RE = /no active turn|not in progress|expected turn|turn.*mismatch/i;
 
 export function useNativeMedia(
   kind: "audio" | "video",
@@ -48,10 +55,28 @@ export interface Incoming {
   resumeOf?: number;
   refresh?: boolean;
 }
+
+interface ExtractedMedia {
+  media: {
+    file_id: string;
+    file_name?: string;
+    mime_type?: string;
+    duration?: number;
+    file_size?: number;
+  };
+  name: string;
+  image: boolean;
+  audio: boolean;
+  video: boolean;
+  stickerNote?: string;
+}
+
 const ephemeral = new Map<number, Incoming>();
+
 export function releaseIncoming(id: number): void {
   ephemeral.delete(id);
 }
+
 export function incomingFor(id: number, body: string): Incoming {
   return ephemeral.get(id) ?? (JSON.parse(body) as Incoming);
 }
@@ -69,10 +94,162 @@ export function messageTime(seconds: number): string {
   }).format(date);
   return parts.replace(", ", " ");
 }
+
 export function messageText(message: Message): string {
-  return message.text ?? message.caption ??
-    (message.rich_message ? JSON.stringify(message.rich_message) : "");
+  return (
+    message.text ??
+    message.caption ??
+    (message.rich_message ? JSON.stringify(message.rich_message) : "")
+  );
 }
+
+function extractPhotoOrDocument(message: Message): ExtractedMedia | null {
+  if (message.photo) {
+    const largest = message.photo.at(-1);
+    return largest
+      ? { media: largest, name: "photo.jpg", image: true, audio: false, video: false }
+      : null;
+  }
+  if (!message.document) return null;
+  const media = message.document;
+  const name = media.file_name ?? "file";
+  const mime = media.mime_type ?? "";
+  return {
+    media,
+    name,
+    image: DOC_IMAGE_RE.test(name),
+    audio: DOC_AUDIO_RE.test(name) || AUDIO_MIME_RE.test(mime),
+    video: DOC_VIDEO_RE.test(name) || VIDEO_MIME_RE.test(mime),
+  };
+}
+
+function extractStickerMedia(message: Message): ExtractedMedia | null {
+  if (!message.sticker) return null;
+  const name = message.sticker.is_animated
+    ? "sticker.tgs"
+    : message.sticker.is_video
+      ? "sticker.webm"
+      : "sticker.webp";
+  return {
+    media: message.sticker,
+    name,
+    image: name.endsWith("webp"),
+    audio: false,
+    video: false,
+    stickerNote: `Sticker: ${message.sticker.emoji ?? ""}`,
+  };
+}
+
+function extractMessageMedia(message: Message): ExtractedMedia | null {
+  const photoOrDoc = extractPhotoOrDocument(message);
+  if (photoOrDoc) return photoOrDoc;
+  if (message.voice) {
+    return { media: message.voice, name: "voice.ogg", image: false, audio: true, video: false };
+  }
+  if (message.audio) {
+    return {
+      media: message.audio,
+      name: message.audio.file_name ?? "audio.mp3",
+      image: false,
+      audio: true,
+      video: false,
+    };
+  }
+  const video = message.video ?? message.video_note ?? message.animation;
+  if (video) {
+    const fallbackName = message.video_note
+      ? "video-note.mp4"
+      : message.animation
+        ? "animation.mp4"
+        : "video.mp4";
+    return {
+      media: video,
+      name: ("file_name" in video ? video.file_name : undefined) ?? fallbackName,
+      image: false,
+      audio: false,
+      video: true,
+    };
+  }
+  return extractStickerMedia(message);
+}
+
+async function describeAudioAttachment(params: {
+  path: string;
+  duration?: number;
+  size?: number;
+  provider: AIProvider;
+  transcribe: (filePath: string, signal?: AbortSignal) => Promise<string>;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const dur = formatDuration(params.duration);
+  if (useNativeMedia("audio", params.provider, params.duration, params.size)) {
+    return `Native audio attachment${dur ? ` (${dur})` : ""}: call read_file on ${params.path} to listen directly before replying.`;
+  }
+  try {
+    const transcript = await params.transcribe(params.path, params.signal);
+    return params.provider === "antigravity"
+      ? `Audio transcript (Groq fallback for long audio${dur ? `, ${dur}` : ""}): ${transcript}`
+      : `Audio transcript: ${transcript}`;
+  } catch {
+    params.signal?.throwIfAborted();
+    return "Automatic transcription failed; the original audio is saved above.";
+  }
+}
+
+function describeVideoAttachment(
+  path: string,
+  provider: AIProvider,
+  duration?: number,
+  size?: number,
+): string | null {
+  const dur = formatDuration(duration);
+  if (useNativeMedia("video", provider, duration, size)) {
+    return `Native video attachment${dur ? ` (${dur})` : ""}: call read_file on ${path} to inspect it directly before replying.`;
+  }
+  if (provider === "antigravity") {
+    return `Video attachment${dur ? ` (${dur})` : ""} exceeds the inline native limit; inspect it selectively if needed.`;
+  }
+  return null;
+}
+
+async function appendMediaAttachment(params: {
+  extracted: ExtractedMedia;
+  visited: Set<string>;
+  texts: string[];
+  images: string[];
+  provider: AIProvider;
+  download: NonNullable<BuildInputDeps["download"]>;
+  transcribe: NonNullable<BuildInputDeps["transcribe"]>;
+  fileSize: NonNullable<BuildInputDeps["fileSize"]>;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { extracted, visited, texts, images, provider, download, transcribe, fileSize, signal } =
+    params;
+  if (extracted.stickerNote) texts.push(extracted.stickerNote);
+  if (visited.has(extracted.media.file_id)) return;
+  visited.add(extracted.media.file_id);
+  const path = await download(extracted.media.file_id, extracted.name, signal);
+  texts.push(`Attachment saved at: ${path}`);
+  if (extracted.image) images.push(path);
+  if (!(extracted.audio || extracted.video)) return;
+  const size = extracted.media.file_size ?? (await fileSize(path));
+  if (extracted.audio) {
+    texts.push(
+      await describeAudioAttachment({
+        path,
+        duration: extracted.media.duration,
+        size,
+        provider,
+        transcribe,
+        signal,
+      }),
+    );
+    return;
+  }
+  const note = describeVideoAttachment(path, provider, extracted.media.duration, size);
+  if (note) texts.push(note);
+}
+
 export async function buildInput(
   incoming: Incoming,
   signal?: AbortSignal,
@@ -90,159 +267,83 @@ export async function buildInput(
       const file = Bun.file(filePath);
       return (await file.exists()) ? file.size : undefined;
     });
-  const texts: string[] = [],
-    images: string[] = [];
+  const texts: string[] = [];
+  const images: string[] = [];
   const visited = new Set<string>();
+
   async function read(message: Message, quoted = false): Promise<void> {
     signal?.throwIfAborted();
     texts.push(
       `${quoted ? "Quoted message (context): " : ""}${messageTime(message.date)} [Telegram message ${message.message_id}] ${messageText(message)}`,
     );
     if (!quoted && message.reply_to_message) await read(message.reply_to_message, true);
-    let media:
-        | { file_id: string; file_name?: string; mime_type?: string; duration?: number; file_size?: number }
-        | undefined,
-      name = "file",
-      image = false,
-      audio = false,
-      video = false;
-    if (message.photo) {
-      media = message.photo.at(-1);
-      name = "photo.jpg";
-      image = true;
-    } else if (message.document) {
-      media = message.document;
-      name = media.file_name ?? name;
-      const mime = media.mime_type ?? "";
-      image = /\.(png|jpe?g|webp)$/i.test(name);
-      audio = /\.(ogg|opus|mp3|m4a|wav|aac|flac)$/i.test(name) || /^audio\//i.test(mime);
-      video = /\.(mp4|mov|webm|m4v)$/i.test(name) || /^video\//i.test(mime);
-    } else if (message.voice) {
-      media = message.voice;
-      name = "voice.ogg";
-      audio = true;
-    } else if (message.audio) {
-      media = message.audio;
-      name = media.file_name ?? "audio.mp3";
-      audio = true;
-    } else if (message.video) {
-      media = message.video;
-      name = media.file_name ?? "video.mp4";
-      video = true;
-    } else if (message.video_note) {
-      media = message.video_note;
-      name = "video-note.mp4";
-      video = true;
-    } else if (message.animation) {
-      media = message.animation;
-      name = media.file_name ?? "animation.mp4";
-      video = true;
-    } else if (message.sticker) {
-      media = message.sticker;
-      name = message.sticker.is_animated
-        ? "sticker.tgs"
-        : message.sticker.is_video
-          ? "sticker.webm"
-          : "sticker.webp";
-      image = name.endsWith("webp");
-      texts.push(`Sticker: ${message.sticker.emoji ?? ""}`);
-    }
-    if (media && !visited.has(media.file_id)) {
-      visited.add(media.file_id);
-      const path = await download(media.file_id, name, signal);
-      texts.push(`Attachment saved at: ${path}`);
-      if (image) images.push(path);
-      if (audio || video) {
-        const size = media.file_size ?? (await fileSize(path));
-        const dur = formatDuration(media.duration);
-        if (audio) {
-          if (useNativeMedia("audio", provider, media.duration, size)) {
-            texts.push(
-              `Native audio attachment${dur ? ` (${dur})` : ""}: call read_file on ${path} to listen directly before replying.`,
-            );
-          } else {
-            try {
-              const transcript = await transcribe(path, signal);
-              texts.push(
-                provider === "antigravity"
-                  ? `Audio transcript (Groq fallback for long audio${dur ? `, ${dur}` : ""}): ${transcript}`
-                  : `Audio transcript: ${transcript}`,
-              );
-            } catch {
-              signal?.throwIfAborted();
-              texts.push("Automatic transcription failed; the original audio is saved above.");
-            }
-          }
-        } else if (video) {
-          if (useNativeMedia("video", provider, media.duration, size)) {
-            texts.push(
-              `Native video attachment${dur ? ` (${dur})` : ""}: call read_file on ${path} to inspect it directly before replying.`,
-            );
-          } else if (provider === "antigravity") {
-            texts.push(
-              `Video attachment${dur ? ` (${dur})` : ""} exceeds the inline native limit; inspect it selectively if needed.`,
-            );
-          }
-        }
-      }
+    const extracted = extractMessageMedia(message);
+    if (extracted) {
+      await appendMediaAttachment({
+        extracted,
+        visited,
+        texts,
+        images,
+        provider,
+        download,
+        transcribe,
+        fileSize,
+        signal,
+      });
     }
     if ("location" in message) texts.push(`Location: ${JSON.stringify(message.location)}`);
     if ("contact" in message) texts.push(`Shared contact: ${JSON.stringify(message.contact)}`);
     if ("poll" in message) texts.push(`Poll: ${JSON.stringify(message.poll)}`);
   }
+
   for (const message of incoming.messages) await read(message);
   return { text: texts.join("\n\n"), images };
 }
 
+function persistIncomingUpdate(
+  store: ReturnType<typeof getStore>,
+  chatId: number,
+  updateId: number,
+  message: Message,
+) {
+  if (store.db.query("SELECT id FROM telegram_updates WHERE id=?").get(updateId)) return null;
+  const album = "media_group_id" in message ? message.media_group_id : undefined;
+  const existing = album
+    ? (store.db
+        .query(
+          "SELECT id,body FROM runs WHERE kind='telegram' AND key=? AND state='queued' AND json_extract(body,'$.album')=?",
+        )
+        .get(String(chatId), album) as { id: number; body: string } | null)
+    : null;
+  const body: Incoming = existing
+    ? incomingFor(existing.id, existing.body)
+    : { messages: [], ...(album ? { album } : {}) };
+  body.messages.push(message);
+  const raw = JSON.stringify(body);
+  const redacted = JSON.stringify(redactRecord(body));
+  const dueAt = Date.now() + (album ? 1200 : 0);
+  const existingRun = existing ? store.get(existing.id) : null;
+  const result =
+    existingRun ?? store.enqueue("telegram", String(chatId), redactRecord(body), null, dueAt);
+  store.db.run("UPDATE runs SET body=?,created_at=? WHERE id=?", [redacted, dueAt, result.id]);
+  store.db.run("INSERT INTO telegram_updates(id,run_id) VALUES(?,?)", [updateId, result.id]);
+  if (raw !== redacted) ephemeral.set(result.id, body);
+  return album ? null : { ...result, body: redacted };
+}
+
 /** Persist before returning to grammY, so its polling loop can immediately accept controls. */
 export function acceptMessage(ctx: BotContext): void {
-  if (!ctx.message || !ctx.chat) return;
-  const store = getStore(),
-    message = ctx.message;
+  if (!(ctx.message && ctx.chat)) return;
+  const store = getStore();
+  const message = ctx.message;
+  const chatId = ctx.chat.id;
   const run = store.db
-    .transaction(() => {
-      if (store.db.query("SELECT id FROM telegram_updates WHERE id=?").get(ctx.update.update_id))
-        return null;
-      const album = "media_group_id" in message ? message.media_group_id : undefined;
-      const existing = album
-        ? (store.db
-            .query(
-              "SELECT id,body FROM runs WHERE kind='telegram' AND key=? AND state='queued' AND json_extract(body,'$.album')=?",
-            )
-            .get(String(ctx.chat!.id), album) as { id: number; body: string } | null)
-        : null;
-      const body: Incoming = existing
-        ? incomingFor(existing.id, existing.body)
-        : { messages: [], ...(album ? { album } : {}) };
-      body.messages.push(message);
-      const raw = JSON.stringify(body),
-        redacted = JSON.stringify(redactRecord(body));
-      const result = existing
-        ? store.get(existing.id)!
-        : store.enqueue(
-            "telegram",
-            String(ctx.chat!.id),
-            redactRecord(body),
-            null,
-            Date.now() + (album ? 1200 : 0),
-          );
-      store.db.run("UPDATE runs SET body=?,created_at=? WHERE id=?", [
-        redacted,
-        Date.now() + (album ? 1200 : 0),
-        result.id,
-      ]);
-      store.db.run("INSERT INTO telegram_updates(id,run_id) VALUES(?,?)", [
-        ctx.update.update_id,
-        result.id,
-      ]);
-      if (raw !== redacted) ephemeral.set(result.id, body);
-      return album ? null : { ...result, body: redacted };
-    })
+    .transaction(() => persistIncomingUpdate(store, chatId, ctx.update.update_id, message))
     .immediate();
-  if (!run || !message.text || message.reply_to_message) return;
+  if (!(run && message.text) || message.reply_to_message) return;
   // Native steering has its own acknowledgement; ambiguous interruptions are never replayed.
   store.db.run("UPDATE runs SET state='steering' WHERE id=?", [run.id]);
-  void steerConversation(ctx.chat.id, {
+  steerConversation(chatId, {
     text: `${messageTime(message.date)} ${message.text}`,
   }).then(
     (steered) => {
@@ -255,7 +356,7 @@ export function acceptMessage(ctx: BotContext): void {
     },
     (error) => {
       if (store.get(run.id)?.state !== "steering") return;
-      if (/no active turn|not in progress|expected turn|turn.*mismatch/i.test(String(error)))
+      if (STEER_INACTIVE_RE.test(String(error)))
         store.db.run("UPDATE runs SET state='queued' WHERE id=?", [run.id]);
       else
         store.finish(run.id, "interrupted", {

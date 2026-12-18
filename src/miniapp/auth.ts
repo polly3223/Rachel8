@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 const MAX_AUTH_AGE_SECONDS = 86_400;
+const HEX64_RE = /^[a-f0-9]{64}$/i;
 
 export interface InitDataCheck {
   ok: boolean;
@@ -16,10 +17,14 @@ export function verifyTelegramInitData(
   if (!initData) return { ok: false, reason: "Missing Telegram initData" };
   const params = new URLSearchParams(initData);
   const hash = params.get("hash");
-  if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return { ok: false, reason: "Invalid hash" };
+  if (!(hash && HEX64_RE.test(hash))) return { ok: false, reason: "Invalid hash" };
 
   const authDate = Number(params.get("auth_date") || "0");
-  if (!Number.isFinite(authDate) || authDate <= 0 || Math.abs(nowSec - authDate) > MAX_AUTH_AGE_SECONDS) {
+  if (
+    !Number.isFinite(authDate) ||
+    authDate <= 0 ||
+    Math.abs(nowSec - authDate) > MAX_AUTH_AGE_SECONDS
+  ) {
     return { ok: false, reason: "Session expired" };
   }
 

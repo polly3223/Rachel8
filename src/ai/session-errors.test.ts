@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  isCodexThreadUnavailableError,
-  isContextOverflowError,
-} from "./session-errors.ts";
+import { isCodexThreadUnavailableError, isContextOverflowError } from "./session-errors.ts";
 
 describe("isCodexThreadUnavailableError", () => {
   test("recognizes errors that require a fresh thread", () => {
@@ -21,7 +18,9 @@ describe("isContextOverflowError", () => {
   test("recognizes common context limit errors", () => {
     expect(isContextOverflowError("maximum context length exceeded")).toBe(true);
     expect(isContextOverflowError("Prompt is too long")).toBe(true);
-    expect(isContextOverflowError("The input token count exceeds the maximum number of tokens allowed")).toBe(true);
+    expect(
+      isContextOverflowError("The input token count exceeds the maximum number of tokens allowed"),
+    ).toBe(true);
   });
 
   test("does not match ordinary context references", () => {

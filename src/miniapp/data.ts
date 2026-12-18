@@ -12,9 +12,9 @@ import { getReasoningEffort } from "../lib/reasoning-effort.ts";
 import type { WorkStore } from "../lib/work-store.ts";
 import { workerBoard } from "../lib/workers.ts";
 import {
+  type ElevenLabsQuota,
   getCachedElevenLabsQuota,
   resolveElevenLabsModelId,
-  type ElevenLabsQuota,
 } from "../telegram/voice.ts";
 import type {
   ConnectorSummary,
@@ -28,57 +28,93 @@ import type {
 } from "./types.ts";
 
 const ACTIVE_STATES = new Set(["queued", "running", "pending_message", "steering"]);
+const LINE_SPLIT_RE = /\r?\n/;
+const INDENTED_RE = /^[ \t]+/;
+const DONE_SUBITEM_RE = /^\[[xX→]\]\s/;
+
+interface TodoParseState {
+  lastUpdated: string;
+  sections: TodoSection[];
+  recentDone: string[];
+  current: TodoSection | null;
+  inDone: boolean;
+  canAttachSubItem: boolean;
+}
+
+function attachTodoSubItem(current: TodoSection, trimmed: string): void {
+  const rawSub = trimmed.slice(2).trim();
+  if (DONE_SUBITEM_RE.test(rawSub)) return;
+  const subText = rawSub.startsWith("[ ] ") ? rawSub.slice(4).trim() : rawSub;
+  if (subText && current.items.length > 0) {
+    current.items[current.items.length - 1] += `\n- ${subText}`;
+  }
+}
+
+function applyOpenTodoLine(state: TodoParseState, line: string, trimmed: string): void {
+  if (!state.current) {
+    state.canAttachSubItem = false;
+    return;
+  }
+  const isIndented = INDENTED_RE.test(line);
+  if (!isIndented && trimmed.startsWith("- [ ] ")) {
+    state.current.items.push(trimmed.slice(6).trim());
+    state.canAttachSubItem = true;
+    return;
+  }
+  if (state.canAttachSubItem && isIndented && trimmed.startsWith("- ")) {
+    attachTodoSubItem(state.current, trimmed);
+    return;
+  }
+  state.canAttachSubItem = false;
+}
+
+function applyTodoLine(state: TodoParseState, line: string): void {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("Last updated:")) {
+    state.lastUpdated = trimmed.slice("Last updated:".length).trim();
+    state.canAttachSubItem = false;
+    return;
+  }
+  if (trimmed.startsWith("## ")) {
+    const heading = trimmed.slice(3).trim();
+    state.inDone = heading.toLowerCase().startsWith("done");
+    state.current = state.inDone ? null : { title: heading, items: [] };
+    if (state.current) state.sections.push(state.current);
+    state.canAttachSubItem = false;
+    return;
+  }
+  if (state.inDone) {
+    if (
+      (trimmed.startsWith("- [x] ") || trimmed.startsWith("- [→] ")) &&
+      state.recentDone.length < 15
+    ) {
+      state.recentDone.push(trimmed.slice(6).trim());
+    }
+    state.canAttachSubItem = false;
+    return;
+  }
+  applyOpenTodoLine(state, line, trimmed);
+}
 
 export function parseTodosMarkdown(md: string): TodoData {
-  let lastUpdated = "";
-  const sections: TodoSection[] = [];
-  const recentDone: string[] = [];
-  let current: TodoSection | null = null;
-  let inDone = false;
-  let canAttachSubItem = false;
+  const state: TodoParseState = {
+    lastUpdated: "",
+    sections: [],
+    recentDone: [],
+    current: null,
+    inDone: false,
+    canAttachSubItem: false,
+  };
+  for (const line of md.split(LINE_SPLIT_RE)) applyTodoLine(state, line);
 
-  for (const line of md.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("Last updated:")) {
-      lastUpdated = trimmed.slice("Last updated:".length).trim();
-      canAttachSubItem = false;
-      continue;
-    }
-    if (trimmed.startsWith("## ")) {
-      const heading = trimmed.slice(3).trim();
-      if (heading.toLowerCase().startsWith("done")) {
-        inDone = true;
-        current = null;
-      } else {
-        inDone = false;
-        current = { title: heading, items: [] };
-        sections.push(current);
-      }
-      canAttachSubItem = false;
-      continue;
-    }
-    const isIndented = /^[ \t]+/.test(line);
-    if (!inDone && current && !isIndented && trimmed.startsWith("- [ ] ")) {
-      current.items.push(trimmed.slice(6).trim());
-      canAttachSubItem = true;
-    } else if (!inDone && current && canAttachSubItem && isIndented && trimmed.startsWith("- ")) {
-      const rawSub = trimmed.slice(2).trim();
-      if (/^\[[xX→]\]\s/.test(rawSub)) continue;
-      const subText = rawSub.startsWith("[ ] ") ? rawSub.slice(4).trim() : rawSub;
-      if (subText && current.items.length > 0) {
-        current.items[current.items.length - 1] += `\n- ${subText}`;
-      }
-    } else if (inDone && (trimmed.startsWith("- [x] ") || trimmed.startsWith("- [→] "))) {
-      if (recentDone.length < 15) recentDone.push(trimmed.slice(6).trim());
-      canAttachSubItem = false;
-    } else {
-      canAttachSubItem = false;
-    }
-  }
-
-  const nonEmptySections = sections.filter((section) => section.items.length > 0);
+  const nonEmptySections = state.sections.filter((section) => section.items.length > 0);
   const openCount = nonEmptySections.reduce((sum, section) => sum + section.items.length, 0);
-  return { lastUpdated, openCount, sections: nonEmptySections, recentDone };
+  return {
+    lastUpdated: state.lastUpdated,
+    openCount,
+    sections: nonEmptySections,
+    recentDone: state.recentDone,
+  };
 }
 
 async function readTodos(todosPath: string): Promise<TodoData> {
@@ -92,6 +128,45 @@ async function readTodos(todosPath: string): Promise<TodoData> {
   }
 }
 
+type ConnectorRecord = Awaited<ReturnType<typeof loadConnectors>>[string];
+
+function describeReadyHttpConnector(
+  spec: Extract<ConnectorRecord, { type: "http" }>,
+  state: Awaited<ReturnType<typeof loadOAuthState>>,
+): string {
+  if (spec.noAuth) return "Senza auth";
+  if (spec.headers && Object.keys(spec.headers).length > 0) return "Header statici";
+  return state.tokens?.refresh_token ? "OAuth attivo" : "OAuth connesso";
+}
+
+async function summarizeConnector(
+  sharedDir: string,
+  name: string,
+  spec: ConnectorRecord | undefined,
+): Promise<ConnectorSummary> {
+  if (!spec) return { name, type: "preset", state: "setup", detail: "Preset disponibile" };
+  if (!spec.enabled) return { name, type: spec.type, state: "disabled", detail: "Disabilitato" };
+  if (spec.type === "fluso") {
+    const creds = await loadFlusoCredentials(sharedDir);
+    return creds?.token
+      ? { name, type: "fluso", state: "connected", detail: "Token attivo" }
+      : { name, type: "fluso", state: "setup", detail: "Token richiesto" };
+  }
+  const state = await loadOAuthState(sharedDir, name);
+  if (isHttpConnectorReady(spec, state)) {
+    return {
+      name,
+      type: "http",
+      state: "connected",
+      detail: describeReadyHttpConnector(spec, state),
+    };
+  }
+  if (state.pending && Date.now() - state.pending.createdAt <= OAUTH_PENDING_TTL_MS) {
+    return { name, type: "http", state: "pending", detail: "Autorizzazione in attesa" };
+  }
+  return { name, type: "http", state: "setup", detail: "Auth richiesta" };
+}
+
 async function readConnectorSummaries(sharedDir: string): Promise<ConnectorSummary[]> {
   const configured = await loadConnectors(sharedDir);
   const names = [
@@ -100,39 +175,7 @@ async function readConnectorSummaries(sharedDir: string): Promise<ConnectorSumma
 
   const items: ConnectorSummary[] = [];
   for (const name of names) {
-    const spec = configured[name];
-    if (!spec) {
-      items.push({ name, type: "preset", state: "setup", detail: "Preset disponibile" });
-      continue;
-    }
-    if (!spec.enabled) {
-      items.push({ name, type: spec.type, state: "disabled", detail: "Disabilitato" });
-      continue;
-    }
-    if (spec.type === "fluso") {
-      const creds = await loadFlusoCredentials(sharedDir);
-      items.push(
-        creds?.token
-          ? { name, type: "fluso", state: "connected", detail: "Token attivo" }
-          : { name, type: "fluso", state: "setup", detail: "Token richiesto" },
-      );
-      continue;
-    }
-    const state = await loadOAuthState(sharedDir, name);
-    if (isHttpConnectorReady(spec, state)) {
-      const detail = spec.noAuth
-        ? "Senza auth"
-        : spec.headers && Object.keys(spec.headers).length > 0
-          ? "Header statici"
-          : state.tokens?.refresh_token
-            ? "OAuth attivo"
-            : "OAuth connesso";
-      items.push({ name, type: "http", state: "connected", detail });
-    } else if (state.pending && Date.now() - state.pending.createdAt <= OAUTH_PENDING_TTL_MS) {
-      items.push({ name, type: "http", state: "pending", detail: "Autorizzazione in attesa" });
-    } else {
-      items.push({ name, type: "http", state: "setup", detail: "Auth richiesta" });
-    }
+    items.push(await summarizeConnector(sharedDir, name, configured[name]));
   }
   return items;
 }
@@ -235,7 +278,9 @@ export async function getHubSnapshot(
     }));
 
   const taskRows = options.store.db
-    .query("SELECT id, name, type, cron, timezone, next_run FROM tasks WHERE enabled=1 ORDER BY next_run")
+    .query(
+      "SELECT id, name, type, cron, timezone, next_run FROM tasks WHERE enabled=1 ORDER BY next_run",
+    )
     .all() as RawTaskRow[];
 
   const tasks: TaskSummary[] = taskRows.map((task) => ({

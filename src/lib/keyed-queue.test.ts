@@ -5,18 +5,16 @@ describe("KeyedQueue", () => {
   test("serializes work for the same key", async () => {
     const queue = new KeyedQueue<number>();
     const events: string[] = [];
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: firstGate, resolve: releaseFirst } = Promise.withResolvers<void>();
 
     const first = queue.run(1, async () => {
       events.push("first-start");
       await firstGate;
       events.push("first-end");
     });
-    const second = queue.run(1, async () => {
+    const second = queue.run(1, () => {
       events.push("second-start");
+      return Promise.resolve();
     });
 
     await Bun.sleep(0);
@@ -28,10 +26,8 @@ describe("KeyedQueue", () => {
 
   test("continues after a failed task", async () => {
     const queue = new KeyedQueue<string>();
-    const failed = queue.run("chat", async () => {
-      throw new Error("failed");
-    });
-    const next = queue.run("chat", async () => "ok");
+    const failed = queue.run("chat", () => Promise.reject(new Error("failed")));
+    const next = queue.run("chat", () => Promise.resolve("ok"));
 
     await expect(failed).rejects.toThrow("failed");
     await expect(next).resolves.toBe("ok");
@@ -40,10 +36,7 @@ describe("KeyedQueue", () => {
   test("runs different keys concurrently", async () => {
     const queue = new KeyedQueue<number>();
     const started: number[] = [];
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
 
     const one = queue.run(1, async () => {
       started.push(1);

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { REASONING_EFFORTS } from "../lib/reasoning-effort.ts";
-import { BOT_COMMANDS, EFFORT_SET_COMMANDS, botCommandsForProvider, buildHelpText } from "./commands.ts";
+import {
+  BOT_COMMANDS,
+  botCommandsForProvider,
+  buildHelpText,
+  EFFORT_SET_COMMANDS,
+} from "./commands.ts";
 
 describe("BOT_COMMANDS", () => {
   test("contains the core commands and one-tap effort commands", () => {

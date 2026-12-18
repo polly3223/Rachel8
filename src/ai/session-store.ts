@@ -1,7 +1,25 @@
-import { env } from "../config/env.ts";
-import { WorkStore, migrateLegacyDb } from "../lib/work-store.ts";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { env } from "../config/env.ts";
+import { migrateLegacyDb, WorkStore } from "../lib/work-store.ts";
+
+function migrateLegacyProviderSessions(candidate: WorkStore, provider: string): void {
+  const current = join(env.SHARED_FOLDER_PATH, `.${provider}-sessions.json`);
+  const legacy = join(env.SHARED_FOLDER_PATH, ".sessions.json");
+  const path = existsSync(current) ? current : provider === "claude" ? legacy : current;
+  if (!existsSync(path)) return;
+  const entries: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!entries || typeof entries !== "object" || Array.isArray(entries))
+    throw new Error(`Invalid legacy sessions: ${path}`);
+  for (const [key, id] of Object.entries(entries)) {
+    if (typeof id === "string")
+      candidate.db.run("INSERT OR IGNORE INTO sessions(provider,key,id) VALUES(?,?,?)", [
+        provider,
+        key,
+        id,
+      ]);
+  }
+}
 
 let store: WorkStore | undefined;
 export function getStore(): WorkStore {
@@ -13,26 +31,13 @@ export function getStore(): WorkStore {
   try {
     candidate.db.transaction(() => {
       for (const provider of ["codex", "claude"]) {
-        const current = join(env.SHARED_FOLDER_PATH, `.${provider}-sessions.json`);
-        const legacy = join(env.SHARED_FOLDER_PATH, ".sessions.json");
-        const path = existsSync(current) ? current : provider === "claude" ? legacy : current;
-        if (!existsSync(path)) continue;
-        const entries: unknown = JSON.parse(readFileSync(path, "utf8"));
-        if (!entries || typeof entries !== "object" || Array.isArray(entries))
-          throw new Error(`Invalid legacy sessions: ${path}`);
-        for (const [key, id] of Object.entries(entries)) {
-          if (typeof id === "string")
-            candidate.db.run("INSERT OR IGNORE INTO sessions(provider,key,id) VALUES(?,?,?)", [
-              provider,
-              key,
-              id,
-            ]);
-        }
+        migrateLegacyProviderSessions(candidate, provider);
       }
     })();
   } catch (error) {
     candidate.db.close();
     throw error;
   }
-  return (store = candidate);
+  store = candidate;
+  return store;
 }

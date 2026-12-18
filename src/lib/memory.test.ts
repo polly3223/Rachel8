@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getStore } from "../ai/session-store.ts";
+import { env } from "../config/env.ts";
 import {
   buildCoreMemoryUpdateBlock,
   buildStaticSystemPrompt,
@@ -18,13 +20,15 @@ import {
   syncMemoryIndex,
   updateCoreMemory,
 } from "./memory.ts";
-import { getStore } from "../ai/session-store.ts";
-import { env } from "../config/env.ts";
 
 test("ranks the named project across all topics and loads it when mentioned naturally", async () => {
   await initializeMemorySystem();
-  for (let n = 0; n < 10; n++) await saveContext(`aaa-review-${n}`, "Casual mention of attestation.");
-  await saveContext("prem-exampleclient", "Customer overview.\n" + "x".repeat(2800) + "\nAttestation uses the project-specific reference.");
+  for (let n = 0; n < 10; n++)
+    await saveContext(`aaa-review-${n}`, "Casual mention of attestation.");
+  await saveContext(
+    "prem-exampleclient",
+    `Customer overview.\n${"x".repeat(2800)}\nAttestation uses the project-specific reference.`,
+  );
   const results = await searchMemory("ExampleClient attestation");
   expect(results).toHaveLength(8);
   expect(results[0]?.topic).toBe("prem-exampleclient");
@@ -124,7 +128,9 @@ test("FTS5 indexes active, archive, core, and customer overviews with safe ranki
     // Punctuation and FTS5 operator queries never throw.
     expect(await searchMemory("?!", { db, sharedDir: dir })).toEqual([]);
     expect(await searchMemory("C++", { db, sharedDir: dir })).toEqual([]);
-    expect(() => searchMemory('NOT OR NEAR "quoted" (paren) ^boost', { db, sharedDir: dir })).not.toThrow();
+    expect(() =>
+      searchMemory('NOT OR NEAR "quoted" (paren) ^boost', { db, sharedDir: dir }),
+    ).not.toThrow();
 
     // Incremental re-index after editing one file and removing another.
     const editedPath = join(ctxDir, "active-enclave.md");
@@ -214,7 +220,7 @@ test("buildTurnContext strips attachment metadata, blocks generic/ambiguous alia
   expect(longTurn).toContain("\n[...]\n");
   expect(longTurn).toContain("LATEST_RECENT_DECISION_MARKER");
   const extractStart = longTurn.indexOf("prem-longproject:\n") + "prem-longproject:\n".length;
-  const extractBody = longTurn.slice(extractStart).split("\n\nRecent background")[0]!;
+  const extractBody = longTurn.slice(extractStart).split("\n\nRecent background")[0] ?? "";
   expect(extractBody.length).toBeLessThanOrEqual(3000);
 
   // Generic writing-style micro-trigger injects compact medium-focused rules.

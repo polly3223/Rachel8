@@ -6,13 +6,14 @@ import type { Input } from "./turn.ts";
 const initialized = {
   agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
 };
+const noop = () => undefined;
 
 test("ACP resumes without resending systemPrompt, selects XHigh, and separates progress from final text", async () => {
-  const methods: string[] = [],
-    progress: string[] = [];
+  const methods: string[] = [];
+  const progress: string[] = [];
   const id = "retained";
   const client = new RpcClient((packet) => {
-    const method = packet.method!;
+    const method = packet.method ?? "";
     methods.push(method);
     if (method === "session/resume") {
       const params = packet.params as {
@@ -51,8 +52,9 @@ test("ACP resumes without resending systemPrompt, selects XHigh, and separates p
       sessionId: id,
       signal: new AbortController().signal,
       onSession: (saved) => expect(saved).toBe(id),
-      onProgress: async (message) => {
+      onProgress: (message) => {
         progress.push(message);
+        return Promise.resolve();
       },
     },
     client,
@@ -72,7 +74,10 @@ test("session/new sends systemPrompt.append and clears pre-tool commentary even 
         method: "session/update",
         params: {
           sessionId: id,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking monitor..." } },
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Checking monitor..." },
+          },
         },
       });
       client.accept({
@@ -83,7 +88,10 @@ test("session/new sends systemPrompt.append and clears pre-tool commentary even 
         method: "session/update",
         params: {
           sessionId: id,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "No response needed." } },
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "No response needed." },
+          },
         },
       });
     }
@@ -102,7 +110,7 @@ test("session/new sends systemPrompt.append and clears pre-tool commentary even 
       input: { text: "run check" },
       instructions: "static instructions",
       signal: new AbortController().signal,
-      onSession: () => {},
+      onSession: noop,
     },
     client,
   );
@@ -118,7 +126,7 @@ test("session/new sends systemPrompt.append and clears pre-tool commentary even 
 });
 
 test("live ACP steering hands off the turn and rejects late steers after completion", async () => {
-  let steer!: (input: Input) => Promise<void>;
+  let steer: ((input: Input) => Promise<void>) | undefined;
   const promptIds: number[] = [];
   const progress: string[] = [];
   const id = "steered-session";
@@ -131,7 +139,10 @@ test("live ACP steering hands off the turn and rejects late steers after complet
           method: "session/update",
           params: {
             sessionId: id,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working on step 1" } },
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Working on step 1" },
+            },
           },
         });
       } else {
@@ -142,7 +153,10 @@ test("live ACP steering hands off the turn and rejects late steers after complet
             method: "session/update",
             params: {
               sessionId: id,
-              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Steered final answer" } },
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Steered final answer" },
+              },
             },
           });
           client.accept({ id: reqId, result: { stopReason: "end_turn" } });
@@ -165,9 +179,10 @@ test("live ACP steering hands off the turn and rejects late steers after complet
       input: { text: "initial" },
       instructions: "static",
       signal: new AbortController().signal,
-      onSession: () => {},
-      onProgress: async (msg) => {
+      onSession: noop,
+      onProgress: (msg) => {
         progress.push(msg);
+        return Promise.resolve();
       },
       onControl: (fn) => {
         steer = fn;
@@ -176,6 +191,7 @@ test("live ACP steering hands off the turn and rejects late steers after complet
     client,
   );
   await Bun.sleep(10);
+  if (!steer) throw new Error("Expected steer handler to be registered");
   await steer({ text: "change direction" });
   const result = await task;
   expect(promptIds).toHaveLength(2);
@@ -215,7 +231,7 @@ test("abort sends session/cancel before closing and throws AbortError", async ()
       input: { text: "long task" },
       instructions: "static",
       signal: controller.signal,
-      onSession: () => {},
+      onSession: noop,
     },
     client,
   );
@@ -237,7 +253,7 @@ test("resolveAntigravityModel supports default Neon, base families, and fixed-ef
 test("model selection failure never submits a prompt to a fallback model", async () => {
   const methods: string[] = [];
   const client = new RpcClient((packet) => {
-    methods.push(packet.method!);
+    if (packet.method) methods.push(packet.method);
     if (packet.method === "session/set_model")
       client.accept({ id: packet.id, error: { message: "model unavailable" } });
     else
@@ -252,7 +268,7 @@ test("model selection failure never submits a prompt to a fallback model", async
         input: { text: "test" },
         instructions: "test",
         signal: new AbortController().signal,
-        onSession: () => {},
+        onSession: noop,
       },
       client,
     ),
@@ -263,7 +279,7 @@ test("model selection failure never submits a prompt to a fallback model", async
 test("an older ACP server cannot silently discard Rachel's system instructions", async () => {
   const methods: string[] = [];
   const client = new RpcClient((packet) => {
-    methods.push(packet.method!);
+    if (packet.method) methods.push(packet.method);
     client.accept({ id: packet.id, result: { protocolVersion: 1, agentCapabilities: {} } });
   });
   await expect(
@@ -272,7 +288,7 @@ test("an older ACP server cannot silently discard Rachel's system instructions",
         input: { text: "test" },
         instructions: "private test rules",
         signal: new AbortController().signal,
-        onSession: () => {},
+        onSession: noop,
       },
       client,
     ),
@@ -308,13 +324,22 @@ test("external provider-agnostic MCP servers are mounted alongside rachel withou
       input: { text: "check" },
       instructions: "static",
       signal: new AbortController().signal,
-      onSession: () => {},
-      mcpServers: [{ name: "linear", command: "bun", args: ["bridge.ts", "linear"], env: { FOO: "bar" } }],
+      onSession: noop,
+      mcpServers: [
+        { name: "linear", command: "bun", args: ["bridge.ts", "linear"], env: { FOO: "bar" } },
+      ],
     },
     client,
   );
   expect(newParams).toMatchObject({
-    mcpServers: [{ name: "linear", command: "bun", args: ["bridge.ts", "linear"], env: [{ name: "FOO", value: "bar" }] }],
+    mcpServers: [
+      {
+        name: "linear",
+        command: "bun",
+        args: ["bridge.ts", "linear"],
+        env: [{ name: "FOO", value: "bar" }],
+      },
+    ],
     _meta: { antigravity: { eagerMcpServers: ["rachel"] } },
   });
 });

@@ -27,10 +27,7 @@ export async function createContextHandoffPath(
   return join(directory, `${safeConversationKey(conversationKey)}-${timestamp}.md`);
 }
 
-export function buildContextHandoffPrompt(
-  skillPath: string,
-  handoffPath: string,
-): string {
+export function buildContextHandoffPrompt(skillPath: string, handoffPath: string): string {
   return [
     "Use the context-refresh skill for this internal maintenance task.",
     `Read the complete skill instructions at: ${skillPath}`,

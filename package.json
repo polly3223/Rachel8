@@ -6,25 +6,26 @@
     "dev": "bun --watch run src/index.ts",
     "restart:delayed": "bun run scripts/restart.ts",
     "effort": "bun run scripts/effort.ts",
-    "setup": "bun run src/setup/wizard.ts",
     "test": "bun test",
     "schedule": "bun run scripts/schedule.ts",
     "workers": "bun run scripts/workers.ts",
+    "lint": "biome check .",
+    "format": "biome check --write .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/miniapp/web/tsconfig.json",
     "build": "bun build src/index.ts --target bun --outdir dist",
-    "check": "bun run typecheck && bun test && bun run build"
+    "check": "bun run lint && bun run typecheck && bun test && bun run build"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.263",
-    "@clack/prompts": "^1.7.0",
-    "@modelcontextprotocol/sdk": "1.30.0",
-    "@openai/codex": "0.169.0",
-    "croner": "^10.0.1",
-    "grammy": "^1.46.0",
-    "zod": "^4.5.4"
+    "@anthropic-ai/claude-agent-sdk": "0.3.352",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@openai/codex": "0.179.0",
+    "croner": "^11.2.0",
+    "grammy": "^1.48.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.1",
-    "typescript": "^7.0.2"
+    "@biomejs/biome": "^2.6.11",
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.1.2"
   }
 }

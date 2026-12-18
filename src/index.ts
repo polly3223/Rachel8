@@ -1,13 +1,13 @@
-import { bot } from "./telegram/bot.ts";
-import { env } from "./config/env.ts";
 import { existsSync } from "node:fs";
-import { initializeMemorySystem } from "./lib/memory.ts";
+import { env } from "./config/env.ts";
 import { logger } from "./lib/logger.ts";
 import { setLoginNotifier, shutdownLoginSession } from "./lib/login-session.ts";
 import { shutdownMcpHub } from "./lib/mcp-hub.ts";
+import { initializeMemorySystem } from "./lib/memory.ts";
+import { shutdownRuntime, startRuntime } from "./lib/runtime.ts";
+import { shutdownMiniApp, startMiniApp } from "./miniapp/index.ts";
+import { bot } from "./telegram/bot.ts";
 import { botCommandsForProvider } from "./telegram/commands.ts";
-import { startRuntime, shutdownRuntime } from "./lib/runtime.ts";
-import { startMiniApp, shutdownMiniApp } from "./miniapp/index.ts";
 import { sendChunks } from "./telegram/delivery.ts";
 
 if (existsSync("/.dockerenv") || Bun.env["RACHEL_CLOUD"] === "true")
@@ -29,15 +29,14 @@ async function shutdown(): Promise<void> {
   closing = true;
   shutdownLoginSession();
   shutdownMiniApp();
-  await Promise.allSettled([
-    shutdownRuntime(),
-    shutdownMcpHub(),
-    bot.stop(),
-  ]);
+  await Promise.allSettled([shutdownRuntime(), shutdownMcpHub(), bot.stop()]);
   process.exit(0);
 }
-process.once("SIGTERM", () => void shutdown());
-process.once("SIGINT", () => void shutdown());
+const handleSignal = () => {
+  shutdown().catch((error) => logger.error("Shutdown failed", { error: String(error) }));
+};
+process.once("SIGTERM", handleSignal);
+process.once("SIGINT", handleSignal);
 const startupLock = Bun.file("/tmp/rachel8-startup.lock");
 const lastStartup = Number(await startupLock.text().catch(() => "0"));
 if (Date.now() - lastStartup > 30_000) {

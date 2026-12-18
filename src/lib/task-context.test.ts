@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  DEFAULT_AGENT_TASK_CONTEXT,
-  parseAgentTaskContext,
-} from "./task-context.ts";
+import { DEFAULT_AGENT_TASK_CONTEXT, parseAgentTaskContext } from "./task-context.ts";
 
 describe("parseAgentTaskContext", () => {
   test("preserves legacy tasks in the shared context", () => {

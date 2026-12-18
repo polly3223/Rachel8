@@ -4,7 +4,10 @@ export class KeyedQueue<Key> {
   async run<Result>(key: Key, task: () => Promise<Result>): Promise<Result> {
     const previous = this.tails.get(key) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(task);
-    const tail = run.then(() => undefined, () => undefined);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
     this.tails.set(key, tail);
 
     try {

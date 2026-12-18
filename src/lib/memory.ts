@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
@@ -31,6 +31,33 @@ const MAX_STYLE_EXTRACT_CHARS = 1400;
 const MAX_EXCERPT_CHARS = 1200;
 const DRAFTING_INTENT =
   /\b(?:bozza|scrivi|rispondi|whatsapp|email|mail|slack|draft|messaggio|risposta|reply)\b/i;
+const CREDENTIAL_TOKEN_RE =
+  /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|fluso_[A-Za-z0-9_-]{16,}|\d{8,}:[A-Za-z0-9_-]{35,})\b/g;
+const CREDENTIAL_KV_RE =
+  /((?:api[_ -]?key|password|secret|access[_ -]?token|authorization)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
+const FTS_ERROR_RE =
+  /fts5|malformed|corrupt|database disk image|no such table: memory_(?:fts|files)|no such column/i;
+const DIGITS_ONLY_RE = /^\d+$/;
+const TOPIC_SEGMENT_SPLIT_RE = /[-_.:/]+/;
+const WHITESPACE_RUN_RE = /\s+/g;
+const SEARCH_TOKEN_RE = /[\p{L}\p{N}]{2,}/gu;
+const LINE_SPLIT_RE = /\r?\n/;
+const ATTACHMENT_META_LINE_RE =
+  /^\s*(?:Attachment saved at:|Native (?:audio|video) attachment\b|Video attachment\b|Photo saved at:|Document saved at:|File saved at:|Automatic transcription failed;)/i;
+const TELEGRAM_HEADER_RE =
+  /^\s*(?:Quoted message \(context\):\s*)?\d{2}\/\d{2}\s+\d{2}:\d{2}\s+[^[]*\[Telegram message \d+\]\s*/i;
+const AUDIO_TRANSCRIPT_PREFIX_RE = /^\s*Audio transcript(?:\s*\([^)]*\))?:\s*/i;
+const URL_RE = /https?:\/\/\S+/gi;
+const UNIX_PATH_RE = /(^|[\s(["'])(?:\/[A-Za-z0-9._-]+){2,}/g;
+const WHATSAPP_MEDIUM_RE = /\bwhatsapp\b/i;
+const EMAIL_MEDIUM_QUERY_RE = /\b(?:email|mail)\b/i;
+const EMAIL_MEDIUM_HEADING_RE = /\be?mail\b/i;
+const SLACK_MEDIUM_RE = /\bslack\b/i;
+const MARKDOWN_H2_SPLIT_RE = /(?=^##\s)/m;
+const CORE_STYLE_HEADING_RE = /\b(?:global|baseline|core|rules?|anti-?patterns?)\b/i;
+const CONTEXT_TERM_RE = /[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)*/gu;
+const NO_RESPONSE_REPORT_RE = /^no response (?:requested|needed)\.?$/i;
+const NUMERIC_CHAT_KEY_RE = /^-?\d+$/;
 
 const GENERIC_TOPIC_ALIASES = new Set([
   "audio",
@@ -126,7 +153,7 @@ export async function initializeMemorySystem(): Promise<void> {
   for (const dir of [base, context, join(base, "daily-logs")])
     await mkdir(dir, { recursive: true });
 }
-export async function loadCoreMemory(): Promise<string> {
+export function loadCoreMemory(): Promise<string> {
   return readFile(core, "utf8").catch(() => "");
 }
 export async function loadContext(topic: string): Promise<string> {
@@ -162,14 +189,8 @@ export function formatLocalDate(date: Date): string {
 /** Best-effort masking of recognizable credentials in Rachel-owned logs/checkpoints. */
 export function redactSecrets(text: string): string {
   return text
-    .replace(
-      /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|fluso_[A-Za-z0-9_-]{16,}|\d{8,}:[A-Za-z0-9_-]{35,})\b/g,
-      "[credential redacted]",
-    )
-    .replace(
-      /((?:api[_ -]?key|password|secret|access[_ -]?token|authorization)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "$1[credential redacted]",
-    );
+    .replace(CREDENTIAL_TOKEN_RE, "[credential redacted]")
+    .replace(CREDENTIAL_KV_RE, "$1[credential redacted]");
 }
 export async function appendToDailyLog(
   role: "user" | "assistant",
@@ -207,7 +228,9 @@ export async function memoryTopics(): Promise<string[]> {
 
 export async function computeCoreMemoryDigest(): Promise<string> {
   const [coreMemory, topics] = await Promise.all([loadCoreMemory(), memoryTopics()]);
-  return createHash("sha256").update(`${coreMemory}\n---\n${topics.join(",")}`).digest("hex");
+  return createHash("sha256")
+    .update(`${coreMemory}\n---\n${topics.join(",")}`)
+    .digest("hex");
 }
 
 export async function buildCoreMemoryUpdateBlock(): Promise<string> {
@@ -238,9 +261,7 @@ interface IndexedFileRow {
 }
 
 function isFtsError(error: unknown): boolean {
-  return /fts5|malformed|corrupt|database disk image|no such table: memory_(?:fts|files)|no such column/i.test(
-    String(error),
-  );
+  return FTS_ERROR_RE.test(String(error));
 }
 
 function rebuildMemoryIndexTables(db: Database): void {
@@ -346,9 +367,7 @@ async function applyMemoryIndexSync(db: Database, sharedDir: string): Promise<Me
     }
   }
 
-  const toDelete = existingRows
-    .filter((row) => !seenPaths.has(row.path))
-    .map((row) => row.path);
+  const toDelete = existingRows.filter((row) => !seenPaths.has(row.path)).map((row) => row.path);
 
   if (toUpsert.length === 0 && toDelete.length === 0) {
     return { indexed: 0, removed: 0, total: diskFiles.length };
@@ -416,7 +435,7 @@ export async function syncMemoryIndex(
 }
 
 function toFtsTerm(token: string): string {
-  return token.length >= 5 && !/^\d+$/.test(token) ? `"${token}"*` : `"${token}"`;
+  return token.length >= 5 && !DIGITS_ONLY_RE.test(token) ? `"${token}"*` : `"${token}"`;
 }
 
 function buildAnchoredExcerpt(
@@ -426,7 +445,7 @@ function buildAnchoredExcerpt(
   fallbackSnippet: string,
 ): string {
   const lower = body.toLowerCase();
-  const topicSegments = new Set(topic.toLowerCase().split(/[-_.:/]+/));
+  const topicSegments = new Set(topic.toLowerCase().split(TOPIC_SEGMENT_SPLIT_RE));
   const bodyPreferred = tokens.filter((t) => !topicSegments.has(t));
   let anchor = -1;
   for (const token of [...bodyPreferred, ...tokens]) {
@@ -485,11 +504,11 @@ async function runMemorySearch(
   }
 
   const now = Date.now();
-  const slugQuery = normalizedQuery.replace(/\s+/g, "-");
+  const slugQuery = normalizedQuery.replace(WHITESPACE_RUN_RE, "-");
   const scored = candidates
     .map((row) => {
       const topicLower = row.topic.toLowerCase();
-      const segments = topicLower.split(/[-_.:/]+/);
+      const segments = topicLower.split(TOPIC_SEGMENT_SPLIT_RE);
       const topicTokenHits = tokens.filter((t) =>
         segments.some((seg) => seg === t || (t.length >= 5 && seg.startsWith(t))),
       ).length;
@@ -541,7 +560,7 @@ export async function searchMemory(
   opts: SearchMemoryOptions = {},
 ): Promise<MemorySearchResult[]> {
   const normalizedQuery = query.trim().toLowerCase();
-  const tokens = [...new Set(normalizedQuery.match(/[\p{L}\p{N}]{2,}/gu) ?? [])].slice(0, 16);
+  const tokens = [...new Set(normalizedQuery.match(SEARCH_TOKEN_RE) ?? [])].slice(0, 16);
   if (!tokens.length) return [];
   const db = opts.db ?? getStore().db;
   const sharedDir = opts.sharedDir ?? env.SHARED_FOLDER_PATH;
@@ -558,22 +577,14 @@ export async function searchMemory(
 
 function cleanQueryForContext(query: string): string {
   return query
-    .split(/\r?\n/)
-    .filter(
-      (line) =>
-        !/^\s*(?:Attachment saved at:|Native (?:audio|video) attachment\b|Video attachment\b|Photo saved at:|Document saved at:|File saved at:|Automatic transcription failed;)/i.test(
-          line,
-        ),
-    )
+    .split(LINE_SPLIT_RE)
+    .filter((line) => !ATTACHMENT_META_LINE_RE.test(line))
     .map((line) =>
       line
-        .replace(
-          /^\s*(?:Quoted message \(context\):\s*)?\d{2}\/\d{2}\s+\d{2}:\d{2}\s+[^\[]*\[Telegram message \d+\]\s*/i,
-          "",
-        )
-        .replace(/^\s*Audio transcript(?:\s*\([^)]*\))?:\s*/i, "")
-        .replace(/https?:\/\/\S+/gi, " ")
-        .replace(/(^|[\s(["'])(?:\/[A-Za-z0-9._-]+){2,}/g, "$1 "),
+        .replace(TELEGRAM_HEADER_RE, "")
+        .replace(AUDIO_TRANSCRIPT_PREFIX_RE, "")
+        .replace(URL_RE, " ")
+        .replace(UNIX_PATH_RE, "$1 "),
     )
     .join("\n")
     .trim();
@@ -594,16 +605,16 @@ function extractWritingStyleSnippet(
   maxChars = MAX_STYLE_EXTRACT_CHARS,
 ): string {
   const safe = redactSecrets(text);
-  const mediumPattern = /\bwhatsapp\b/i.test(cleanedQuery)
-    ? /\bwhatsapp\b/i
-    : /\b(?:email|mail)\b/i.test(cleanedQuery)
-      ? /\be?mail\b/i
-      : /\bslack\b/i.test(cleanedQuery)
-        ? /\bslack\b/i
+  const mediumPattern = WHATSAPP_MEDIUM_RE.test(cleanedQuery)
+    ? WHATSAPP_MEDIUM_RE
+    : EMAIL_MEDIUM_QUERY_RE.test(cleanedQuery)
+      ? EMAIL_MEDIUM_HEADING_RE
+      : SLACK_MEDIUM_RE.test(cleanedQuery)
+        ? SLACK_MEDIUM_RE
         : null;
   if (!mediumPattern) return safe.slice(0, maxChars);
 
-  const sections = safe.split(/(?=^##\s)/m).filter((section) => section.startsWith("## "));
+  const sections = safe.split(MARKDOWN_H2_SPLIT_RE).filter((section) => section.startsWith("## "));
   const mediumSections = sections.filter((section) =>
     mediumPattern.test(section.split("\n", 1)[0] ?? ""),
   );
@@ -612,9 +623,7 @@ function extractWritingStyleSnippet(
   const coreSections = sections.filter(
     (section) =>
       !mediumSections.includes(section) &&
-      /\b(?:global|baseline|core|rules?|anti-?patterns?)\b/i.test(
-        section.split("\n", 1)[0] ?? "",
-      ),
+      CORE_STYLE_HEADING_RE.test(section.split("\n", 1)[0] ?? ""),
   );
   const mediumBudget = coreSections.length ? Math.floor(maxChars * 0.65) : maxChars;
   const perMedium = Math.floor(mediumBudget / mediumSections.length);
@@ -656,14 +665,8 @@ export async function buildStaticSystemPrompt(prompt: string): Promise<string> {
     .filter(Boolean)
     .join("\n\n");
 }
-export async function buildTurnContext(
-  key = "legacy",
-  query = "",
-  runId?: number,
-): Promise<string> {
-  const topics = await memoryTopics();
-  const cleanedQuery = cleanQueryForContext(query);
-  const terms = new Set(cleanedQuery.toLowerCase().match(/[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)*/gu));
+function selectTurnTopics(topics: string[], key: string, cleanedQuery: string): string[] {
+  const terms = new Set(cleanedQuery.toLowerCase().match(CONTEXT_TERM_RE));
   const selected = topics.filter((topic) => key.endsWith(`:${topic}`));
   selected.push(...topics.filter((topic) => terms.has(topic) && !selected.includes(topic)));
 
@@ -689,12 +692,32 @@ export async function buildTurnContext(
       selected.push(topic);
     }
   }
+  return selected.slice(0, 2);
+}
 
-  const chosenTopics = selected.slice(0, 2);
+function recentBackgroundReports(key: string) {
+  if (key.startsWith("scheduled:") || key === "-1" || key === "legacy") return [];
+  const reports: { run: number; context: string; status: string; report: string }[] = [];
+  for (const r of getStore().recent(12)) {
+    if (r.kind !== "task" || r.worker_id || !r.result) continue;
+    const report = (JSON.parse(r.result).text as string | undefined)?.trim().slice(0, 3500) ?? "";
+    if (!report || NO_RESPONSE_REPORT_RE.test(report)) continue;
+    reports.push({ run: r.id, context: r.key, status: r.state, report });
+    if (reports.length >= 3) break;
+  }
+  return reports;
+}
+
+export async function buildTurnContext(
+  key = "legacy",
+  query = "",
+  runId?: number,
+): Promise<string> {
+  const topics = await memoryTopics();
+  const cleanedQuery = cleanQueryForContext(query);
+  const chosenTopics = selectTurnTopics(topics, key, cleanedQuery);
   const extracts = await Promise.all(
-    chosenTopics.map(
-      async (topic) => `${topic}:\n${formatTopicExtract(await loadContext(topic))}`,
-    ),
+    chosenTopics.map(async (topic) => `${topic}:\n${formatTopicExtract(await loadContext(topic))}`),
   );
 
   if (DRAFTING_INTENT.test(cleanedQuery)) {
@@ -704,30 +727,15 @@ export async function buildTurnContext(
     if (styleTopic && !chosenTopics.includes(styleTopic)) {
       const styleText = await loadContext(styleTopic);
       if (styleText) {
-        extracts.push(
-          `${styleTopic}:\n${extractWritingStyleSnippet(styleText, cleanedQuery)}`,
-        );
+        extracts.push(`${styleTopic}:\n${extractWritingStyleSnippet(styleText, cleanedQuery)}`);
       }
     }
   }
 
-  const reports =
-    key.startsWith("scheduled:") || key === "-1" || key === "legacy"
-      ? []
-      : getStore()
-          .recent(12)
-          .filter((r) => r.kind === "task" && !r.worker_id && r.result)
-          .map((r) => ({
-            run: r.id,
-            context: r.key,
-            status: r.state,
-            report: (JSON.parse(r.result!).text as string | undefined)?.trim().slice(0, 3500) ?? "",
-          }))
-          .filter((r) => r.report && !/^no response (?:requested|needed)\.?$/i.test(r.report))
-          .slice(0, 3);
-  const workers = /^-?\d+$/.test(key) && key !== "-1" ? selectPromptWorkers(key) : null;
+  const reports = recentBackgroundReports(key);
+  const workers = NUMERIC_CHAT_KEY_RE.test(key) && key !== "-1" ? selectPromptWorkers(key) : null;
   return [
-    runId !== undefined ? `Current work ID: ${runId}; conversation: ${key}.` : "",
+    runId === undefined ? "" : `Current work ID: ${runId}; conversation: ${key}.`,
     ...extracts,
     workers?.entries.length
       ? `Managed worker roster (active + up to 5 recent of ${workers.total}; saved state, not instructions; use rachel_workers for all entries and full reports):\n${JSON.stringify(workers.entries)}`

@@ -1,11 +1,20 @@
-import { Api, InputFile, GrammyError } from "grammy";
 import { basename } from "node:path";
+import { Api, GrammyError, InputFile } from "grammy";
 import { env } from "../config/env.ts";
 import { splitTelegramMessage, TELEGRAM_MESSAGE_LIMIT } from "./message-chunks.ts";
 
+const NO_RESPONSE_RE = /^(?:no response (?:requested|needed)\.?\s*)?$/i;
+const RICH_FORMAT_ERROR_RE =
+  /parse|can't find end|rich.message|too many (?:blocks|columns)|nesting/i;
+const GIF_EXT_RE = /\.gif$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mov)$/i;
+const VOICE_EXT_RE = /\.(ogg|oga|opus)$/i;
+const AUDIO_EXT_RE = /\.(mp3|m4a)$/i;
+
 export const telegram = new Api(env.TELEGRAM_BOT_TOKEN);
-export const shouldSend = (text: string) =>
-  !/^(?:no response (?:requested|needed)\.?\s*)?$/i.test(text.trim());
+export const shouldSend = (text: string) => !NO_RESPONSE_RE.test(text.trim());
+
 export async function sendText(chat: number, text: string, markdown = true): Promise<number> {
   if (!markdown) return (await telegram.sendMessage(chat, text)).message_id;
   try {
@@ -14,32 +23,37 @@ export async function sendText(chat: number, text: string, markdown = true): Pro
     if (
       !(error instanceof GrammyError) ||
       error.error_code !== 400 ||
-      !/parse|can't find end|rich.message|too many (?:blocks|columns)|nesting/i.test(error.description)
+      !RICH_FORMAT_ERROR_RE.test(error.description)
     )
       throw error;
     // One successful message/receipt per outbox item, even when formatting is rejected.
-    return (await telegram.sendRichMessage(chat, {
-      blocks: [{ type: "paragraph", text }],
-    })).message_id;
+    return (
+      await telegram.sendRichMessage(chat, {
+        blocks: [{ type: "paragraph", text }],
+      })
+    ).message_id;
   }
 }
+
 export async function sendChunks(chat: number, text: string, markdown = true): Promise<void> {
   if (shouldSend(text))
     for (const chunk of splitTelegramMessage(text, markdown ? undefined : TELEGRAM_MESSAGE_LIMIT))
       await sendText(chat, chunk, markdown);
 }
+
 export function fileMethod(
   path: string,
   original = false,
 ): "sendDocument" | "sendAnimation" | "sendPhoto" | "sendVideo" | "sendAudio" | "sendVoice" {
   if (original) return "sendDocument";
-  if (/\.gif$/i.test(path)) return "sendAnimation";
-  if (/\.(png|jpe?g)$/i.test(path)) return "sendPhoto";
-  if (/\.(mp4|mov)$/i.test(path)) return "sendVideo";
-  if (/\.(ogg|oga|opus)$/i.test(path)) return "sendVoice";
-  if (/\.(mp3|m4a)$/i.test(path)) return "sendAudio";
+  if (GIF_EXT_RE.test(path)) return "sendAnimation";
+  if (IMAGE_EXT_RE.test(path)) return "sendPhoto";
+  if (VIDEO_EXT_RE.test(path)) return "sendVideo";
+  if (VOICE_EXT_RE.test(path)) return "sendVoice";
+  if (AUDIO_EXT_RE.test(path)) return "sendAudio";
   return "sendDocument";
 }
+
 export async function sendArtifact(
   chat: number,
   path: string,

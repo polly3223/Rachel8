@@ -105,7 +105,10 @@ export const BUILTIN_CONNECTORS: Record<string, ConnectorSpec> = {
 
 export function normalizeConnectorName(value?: string): string | null {
   const normalized = value?.trim().toLowerCase();
-  if (!normalized || !CONNECTOR_NAME_RE.test(normalized) || RESERVED_CONNECTOR_NAMES.has(normalized))
+  if (
+    !(normalized && CONNECTOR_NAME_RE.test(normalized)) ||
+    RESERVED_CONNECTOR_NAMES.has(normalized)
+  )
     return null;
   return normalized;
 }
@@ -138,7 +141,7 @@ async function assertNotSymlink(path: string): Promise<void> {
   }
 }
 
-async function readVaultJson(path: string): Promise<unknown | null> {
+async function readVaultJson(path: string): Promise<unknown> {
   await assertNotSymlink(path);
   try {
     return JSON.parse(await readFile(path, "utf8"));
@@ -151,7 +154,7 @@ async function readVaultJson(path: string): Promise<unknown | null> {
 async function writeVaultJson(path: string, data: unknown): Promise<void> {
   const dir = dirname(path);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700).catch(() => {});
+  await chmod(dir, 0o700).catch(() => undefined);
   await assertNotSymlink(path);
   const tmp = `${path}.tmp-${crypto.randomUUID()}`;
   try {
@@ -159,7 +162,7 @@ async function writeVaultJson(path: string, data: unknown): Promise<void> {
     await chmod(tmp, 0o600);
     await rename(tmp, path);
   } finally {
-    await unlink(tmp).catch(() => {});
+    await unlink(tmp).catch(() => undefined);
   }
 }
 
@@ -231,7 +234,7 @@ export async function clearPendingOAuth(sharedDir: string, name: string): Promis
 }
 
 export async function deleteOAuthState(sharedDir: string, name: string): Promise<void> {
-  await unlink(oauthStatePath(sharedDir, name)).catch(() => {});
+  await unlink(oauthStatePath(sharedDir, name)).catch(() => undefined);
 }
 
 export function isHttpConnectorReady(spec: HttpConnectorSpec, state: OAuthState): boolean {

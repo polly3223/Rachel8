@@ -1,17 +1,14 @@
-import type { BotContext } from "../bot.ts";
 import { env } from "../../config/env.ts";
 import {
   getReasoningEffort,
   parseReasoningEffort,
   REASONING_EFFORTS,
-  setReasoningEffort,
   type ReasoningEffort,
+  setReasoningEffort,
 } from "../../lib/reasoning-effort.ts";
+import type { BotContext } from "../bot.ts";
 
-export async function handleSetEffort(
-  ctx: BotContext,
-  effort: ReasoningEffort,
-): Promise<void> {
+export async function handleSetEffort(ctx: BotContext, effort: ReasoningEffort): Promise<void> {
   if (env.AI_PROVIDER === "antigravity" && (effort === "max" || effort === "ultra")) {
     await ctx.reply("Neon supports low, medium, high and xhigh.");
     return;

@@ -1,13 +1,14 @@
 import { z } from "zod";
 import {
   DEFAULT_FLUSO_BASE_URL,
-  loadFlusoCredentials,
   type FlusoConnectorSpec,
+  loadFlusoCredentials,
 } from "./mcp-store.ts";
 
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const PAUSED_RUN_STATUSES = new Set(["waiting_action", "held"]);
 const MAX_ITEM_PAGES = 20;
+const TRAILING_SLASHES_RE = /\/+$/;
 
 const runArgsSchema = z.object({
   prompt: z.string().min(1),
@@ -83,17 +84,17 @@ interface FlusoAuth {
   token: string;
 }
 
-async function resolveFlusoAuth(
-  sharedDir: string,
-  spec?: FlusoConnectorSpec,
-): Promise<FlusoAuth> {
+async function resolveFlusoAuth(sharedDir: string, spec?: FlusoConnectorSpec): Promise<FlusoAuth> {
   const creds = await loadFlusoCredentials(sharedDir);
   if (!creds?.token) {
     throw new Error(
       "Fluso developer token is not configured. Run /connector_connect fluso <token>.",
     );
   }
-  const baseUrl = (spec?.baseUrl ?? creds.baseUrl ?? DEFAULT_FLUSO_BASE_URL).replace(/\/+$/, "");
+  const baseUrl = (spec?.baseUrl ?? creds.baseUrl ?? DEFAULT_FLUSO_BASE_URL).replace(
+    TRAILING_SLASHES_RE,
+    "",
+  );
   return { baseUrl, token: creds.token };
 }
 
@@ -113,13 +114,13 @@ async function flusoFetch<T = unknown>(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${auth.token}`,
     Accept: "application/json",
-    ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
     ...init.headers,
   };
   const response = await fetch(url, {
     method: init.method ?? "GET",
     headers,
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
@@ -136,7 +137,7 @@ export async function probeFlusoConnector(
   const auth = await resolveFlusoAuth(sharedDir, spec);
   const [me, conns] = await Promise.all([
     flusoFetch<{ user?: { email?: string }; access?: string }>(auth, "/auth/me"),
-    flusoFetch<{ data?: Array<Record<string, unknown>> }>(auth, "/mcp-oauth/connections"),
+    flusoFetch<{ data?: Record<string, unknown>[] }>(auth, "/mcp-oauth/connections"),
   ]);
   const apps: FlusoConnectionSummary[] = (conns.data ?? []).map((item) => ({
     server_id: String(item["server_id"] ?? ""),
@@ -184,7 +185,7 @@ async function waitForRun(
 
 async function readPendingActions(auth: FlusoAuth, threadId: string): Promise<unknown[]> {
   const state = await flusoFetch<{
-    pending_actions?: Array<{ id: string; kind: string; run_id: string; url?: string | null }>;
+    pending_actions?: { id: string; kind: string; run_id: string; url?: string | null }[];
   }>(auth, `/threads/${encodeURIComponent(threadId)}/state`);
   const actions = state.pending_actions ?? [];
   return Promise.all(
@@ -198,6 +199,21 @@ async function readPendingActions(auth: FlusoAuth, threadId: string): Promise<un
       }
     }),
   );
+}
+
+function collectAssistantItems(
+  items: Record<string, unknown>[],
+  messages: string[],
+  attachments: unknown[],
+): void {
+  for (const item of items) {
+    if (item["type"] !== "message" || item["role"] !== "assistant") continue;
+    const text = typeof item["text"] === "string" ? item["text"].trim() : "";
+    if (text) messages.push(text);
+    if (Array.isArray(item["attachments"]) && item["attachments"].length) {
+      attachments.push(...item["attachments"]);
+    }
+  }
 }
 
 async function readRunOutput(
@@ -214,19 +230,11 @@ async function readRunOutput(
     if (after) query.set("after", after);
     if (revision) query.set("revision", revision);
     const res = await flusoFetch<{
-      data?: Array<Record<string, unknown>>;
+      data?: Record<string, unknown>[];
       next_cursor?: string | null;
       revision?: string;
     }>(auth, `/threads/${encodeURIComponent(threadId)}/items?${query.toString()}`);
-    for (const item of res.data ?? []) {
-      if (item["type"] === "message" && item["role"] === "assistant") {
-        const text = typeof item["text"] === "string" ? item["text"].trim() : "";
-        if (text) messages.push(text);
-        if (Array.isArray(item["attachments"]) && item["attachments"].length) {
-          attachments.push(...item["attachments"]);
-        }
-      }
-    }
+    collectAssistantItems(res.data ?? [], messages, attachments);
     if (!res.next_cursor) break;
     after = res.next_cursor;
     revision = res.revision ?? revision;
@@ -258,7 +266,7 @@ async function buildRunSummary(
         .then(() => {
           threadDeleted = true;
         })
-        .catch(() => {});
+        .catch(() => undefined);
     }
     return {
       status: run.status,
@@ -280,97 +288,104 @@ async function buildRunSummary(
   };
 }
 
+async function executeFlusoRun(auth: FlusoAuth, rawArgs: Record<string, unknown>) {
+  const args = runArgsSchema.parse(rawArgs);
+  const createdNew = !args.thread_id;
+  const receipt = args.thread_id
+    ? await flusoFetch<{ thread_id: string; run_id: string }>(
+        auth,
+        `/threads/${encodeURIComponent(args.thread_id)}/inputs`,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": crypto.randomUUID() },
+          body: {
+            input: args.prompt,
+            mode: "queue",
+            reasoning_effort: args.reasoning_effort,
+          },
+        },
+      )
+    : await flusoFetch<{ thread_id: string; run_id: string }>(auth, "/threads", {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: {
+          input: args.prompt,
+          reasoning_effort: args.reasoning_effort,
+          ...(args.agent_id ? { agent_id: args.agent_id } : {}),
+        },
+      });
+  const { run, timedOut } = await waitForRun(
+    auth,
+    receipt.thread_id,
+    receipt.run_id,
+    args.timeout_seconds * 1000,
+  );
+  return buildRunSummary(auth, receipt.thread_id, run, {
+    timedOut,
+    deleteOnComplete: createdNew && !args.keep_thread,
+  });
+}
+
+async function executeFlusoStatus(auth: FlusoAuth, rawArgs: Record<string, unknown>) {
+  const args = statusArgsSchema.parse(rawArgs);
+  if (args.cancel) {
+    return flusoFetch(
+      auth,
+      `/threads/${encodeURIComponent(args.thread_id)}/runs/${encodeURIComponent(args.run_id)}/cancel`,
+      { method: "POST" },
+    );
+  }
+  const { run, timedOut } = await waitForRun(
+    auth,
+    args.thread_id,
+    args.run_id,
+    args.wait_seconds * 1000,
+  );
+  return buildRunSummary(auth, args.thread_id, run, { timedOut });
+}
+
+async function executeFlusoApprove(auth: FlusoAuth, rawArgs: Record<string, unknown>) {
+  const args = approveArgsSchema.parse(rawArgs);
+  const decision = await flusoFetch<Record<string, unknown>>(
+    auth,
+    `/mcp-oauth/permissions/approvals/${encodeURIComponent(args.approval_id)}/decision`,
+    {
+      method: "POST",
+      body: { decision: args.decision, scope: "once" },
+    },
+  );
+  if (!(args.thread_id && args.run_id && args.wait_seconds > 0)) return { approval: decision };
+  const { run, timedOut } = await waitForRun(
+    auth,
+    args.thread_id,
+    args.run_id,
+    args.wait_seconds * 1000,
+  );
+  return {
+    approval: decision,
+    run: await buildRunSummary(auth, args.thread_id, run, { timedOut }),
+  };
+}
+
 export async function callFlusoTool(
   sharedDir: string,
   spec: FlusoConnectorSpec,
   toolName: string,
   rawArgs: Record<string, unknown>,
-): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
   const auth = await resolveFlusoAuth(sharedDir, spec);
   let result: unknown;
   if (toolName === "fluso_connections") {
-    const probe = await probeFlusoConnector(sharedDir, spec);
-    result = probe;
+    result = await probeFlusoConnector(sharedDir, spec);
   } else if (toolName === "fluso_agents") {
     const res = await flusoFetch<{ data?: unknown[] }>(auth, "/agents");
     result = { agents: res.data ?? [] };
   } else if (toolName === "fluso_run") {
-    const args = runArgsSchema.parse(rawArgs);
-    const createdNew = !args.thread_id;
-    const receipt = args.thread_id
-      ? await flusoFetch<{ thread_id: string; run_id: string }>(
-          auth,
-          `/threads/${encodeURIComponent(args.thread_id)}/inputs`,
-          {
-            method: "POST",
-            headers: { "Idempotency-Key": crypto.randomUUID() },
-            body: {
-              input: args.prompt,
-              mode: "queue",
-              reasoning_effort: args.reasoning_effort,
-            },
-          },
-        )
-      : await flusoFetch<{ thread_id: string; run_id: string }>(auth, "/threads", {
-          method: "POST",
-          headers: { "Idempotency-Key": crypto.randomUUID() },
-          body: {
-            input: args.prompt,
-            reasoning_effort: args.reasoning_effort,
-            ...(args.agent_id ? { agent_id: args.agent_id } : {}),
-          },
-        });
-    const { run, timedOut } = await waitForRun(
-      auth,
-      receipt.thread_id,
-      receipt.run_id,
-      args.timeout_seconds * 1000,
-    );
-    result = await buildRunSummary(auth, receipt.thread_id, run, {
-      timedOut,
-      deleteOnComplete: createdNew && !args.keep_thread,
-    });
+    result = await executeFlusoRun(auth, rawArgs);
   } else if (toolName === "fluso_status") {
-    const args = statusArgsSchema.parse(rawArgs);
-    if (args.cancel) {
-      result = await flusoFetch(
-        auth,
-        `/threads/${encodeURIComponent(args.thread_id)}/runs/${encodeURIComponent(args.run_id)}/cancel`,
-        { method: "POST" },
-      );
-    } else {
-      const { run, timedOut } = await waitForRun(
-        auth,
-        args.thread_id,
-        args.run_id,
-        args.wait_seconds * 1000,
-      );
-      result = await buildRunSummary(auth, args.thread_id, run, { timedOut });
-    }
+    result = await executeFlusoStatus(auth, rawArgs);
   } else if (toolName === "fluso_approve") {
-    const args = approveArgsSchema.parse(rawArgs);
-    const decision = await flusoFetch<Record<string, unknown>>(
-      auth,
-      `/mcp-oauth/permissions/approvals/${encodeURIComponent(args.approval_id)}/decision`,
-      {
-        method: "POST",
-        body: { decision: args.decision, scope: "once" },
-      },
-    );
-    if (args.thread_id && args.run_id && args.wait_seconds > 0) {
-      const { run, timedOut } = await waitForRun(
-        auth,
-        args.thread_id,
-        args.run_id,
-        args.wait_seconds * 1000,
-      );
-      result = {
-        approval: decision,
-        run: await buildRunSummary(auth, args.thread_id, run, { timedOut }),
-      };
-    } else {
-      result = { approval: decision };
-    }
+    result = await executeFlusoApprove(auth, rawArgs);
   } else {
     return {
       content: [{ type: "text", text: `Unknown Fluso tool: ${toolName}` }],

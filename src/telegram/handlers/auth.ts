@@ -1,6 +1,11 @@
-import type { BotContext } from "../bot.ts";
-import { startLoginSession, submitLoginCode, cancelLoginSession, getLoginStatusMessage } from "../../lib/login-session.ts";
 import { commandArg } from "../../lib/command.ts";
+import {
+  cancelLoginSession,
+  getLoginStatusMessage,
+  startLoginSession,
+  submitLoginCode,
+} from "../../lib/login-session.ts";
+import type { BotContext } from "../bot.ts";
 
 export async function handleLogin(ctx: BotContext): Promise<void> {
   const arg = commandArg(ctx.message?.text);

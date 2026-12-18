@@ -5,7 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 
 const socket = process.argv[2];
 const serverName = process.argv[3];
-if (!socket || !serverName) throw new Error("Usage: mcp-bridge.ts <socket> <connector>");
+if (!(socket && serverName)) throw new Error("Usage: mcp-bridge.ts <socket> <connector>");
 
 const basePath = `/servers/${encodeURIComponent(serverName)}`;
 const server = new Server({ name: serverName, version: "1" }, { capabilities: { tools: {} } });

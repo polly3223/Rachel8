@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { sendArtifact } from "./delivery.ts";
 import { env } from "../config/env.ts";
+import { sendArtifact } from "./delivery.ts";
 
 const args = process.argv.slice(2);
 const original = args.includes("--original");

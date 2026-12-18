@@ -59,8 +59,14 @@ export interface Output {
   artifacts?: string[];
 }
 
+const CRON_WHITESPACE_RE = /\s+/;
+const LEGACY_CHECK_RE = /CHECK/i;
+const CREATE_TASKS_TABLE_RE = /CREATE TABLE\s+["`]?tasks["`]?/i;
+const CHECK_TYPE_IN_RE = /CHECK\s*\(\s*type\s+IN\s*\([^)]*\)\s*\)/i;
+
 export function nextCron(pattern: string, timezone: string, after = Date.now()): number {
-  if (pattern.trim().split(/\s+/).length !== 5) throw new Error("Use a five-field cron expression");
+  if (pattern.trim().split(CRON_WHITESPACE_RE).length !== 5)
+    throw new Error("Use a five-field cron expression");
   new Intl.DateTimeFormat("en", { timeZone: timezone });
   const next = new Cron(pattern, { timezone, domAndDow: false }).nextRun(new Date(after));
   if (!next) throw new Error("Schedule has no next occurrence");
@@ -97,7 +103,9 @@ export function migrateLegacyDb(
   const db = new Database(legacyPath);
   try {
     db.exec(`PRAGMA busy_timeout=${Math.max(0, Math.trunc(busyTimeoutMs))}`);
-    const checkpoint = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy?: number } | null;
+    const checkpoint = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
+      busy?: number;
+    } | null;
     if (checkpoint?.busy) throw new Error(`Legacy database is busy: ${legacyPath}`);
     // Switching WAL -> DELETE acquires an exclusive lock across all open connections (including idle readers),
     // preventing a CLI subprocess from renaming tasks.db out from under a still-running service process.
@@ -124,13 +132,13 @@ export class WorkStore {
     const legacy = this.db.query("SELECT sql FROM sqlite_master WHERE name='tasks'").get() as {
       sql: string;
     } | null;
-    if (legacy && /CHECK/i.test(legacy.sql) && !legacy.sql.includes("'agent'")) {
+    if (legacy && LEGACY_CHECK_RE.test(legacy.sql) && !legacy.sql.includes("'agent'")) {
       this.db
         .transaction(() => {
           this.db.exec(
             legacy.sql
-              .replace(/CREATE TABLE\s+["`]?tasks["`]?/i, "CREATE TABLE tasks_new")
-              .replace(/CHECK\s*\(\s*type\s+IN\s*\([^)]*\)\s*\)/i, ""),
+              .replace(CREATE_TASKS_TABLE_RE, "CREATE TABLE tasks_new")
+              .replace(CHECK_TYPE_IN_RE, ""),
           );
           this.db.exec(
             "INSERT INTO tasks_new SELECT * FROM tasks; DROP TABLE tasks; ALTER TABLE tasks_new RENAME TO tasks",
@@ -162,7 +170,8 @@ export class WorkStore {
     if (!columns.some((c) => c.name === "timezone"))
       this.db.exec("ALTER TABLE tasks ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");
     const runColumns = this.db.query("PRAGMA table_info(runs)").all() as { name: string }[];
-    if (!runColumns.some((c) => c.name === "worker_id")) this.db.exec("ALTER TABLE runs ADD COLUMN worker_id INTEGER");
+    if (!runColumns.some((c) => c.name === "worker_id"))
+      this.db.exec("ALTER TABLE runs ADD COLUMN worker_id INTEGER");
     const sessionColumns = this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[];
     if (!sessionColumns.some((c) => c.name === "memory_hash"))
       this.db.exec("ALTER TABLE sessions ADD COLUMN memory_hash TEXT");
@@ -203,6 +212,32 @@ export class WorkStore {
       .query("INSERT INTO runs(kind,key,body,task_id,created_at) VALUES(?,?,?,?,?) RETURNING *")
       .get(kind, key, JSON.stringify(body), taskId, when) as Work;
   }
+  private enqueueDueTask(task: Task, now: number): void {
+    try {
+      const parsed = taskData.parse({ type: task.type, data: JSON.parse(task.data) });
+      const context =
+        parsed.type === "agent" ? parseAgentTaskContext(parsed.data.context) : String(task.id);
+      const next = task.cron ? nextCron(task.cron, task.timezone, now) : task.next_run;
+      this.enqueue(
+        "task",
+        context === "shared" ? "-1" : `scheduled:${context}`,
+        task,
+        task.id,
+        now,
+      );
+      this.db.run("UPDATE tasks SET next_run=?,enabled=? WHERE id=?", [
+        next,
+        task.cron ? 1 : 0,
+        task.id,
+      ]);
+    } catch (error) {
+      const run = this.enqueue("task", `invalid:${task.id}`, task, task.id, now);
+      this.finish(run.id, "failed", {
+        text: `Task ${task.name} could not be scheduled: ${String(error)}`,
+      });
+      this.db.run("UPDATE tasks SET enabled=0 WHERE id=?", [task.id]);
+    }
+  }
   due(now = Date.now()): void {
     this.db
       .transaction(() => {
@@ -212,34 +247,7 @@ export class WorkStore {
         (SELECT 1 FROM runs WHERE task_id=tasks.id AND state IN ('queued','running'))`,
           )
           .all(now) as Task[];
-        for (const task of tasks) {
-          try {
-            const parsed = taskData.parse({ type: task.type, data: JSON.parse(task.data) });
-            const context =
-              parsed.type === "agent"
-                ? parseAgentTaskContext(parsed.data.context)
-                : String(task.id);
-            const next = task.cron ? nextCron(task.cron, task.timezone, now) : task.next_run;
-            this.enqueue(
-              "task",
-              context === "shared" ? "-1" : `scheduled:${context}`,
-              task,
-              task.id,
-              now,
-            );
-            this.db.run("UPDATE tasks SET next_run=?,enabled=? WHERE id=?", [
-              next,
-              task.cron ? 1 : 0,
-              task.id,
-            ]);
-          } catch (error) {
-            const run = this.enqueue("task", `invalid:${task.id}`, task, task.id, now);
-            this.finish(run.id, "failed", {
-              text: `Task ${task.name} could not be scheduled: ${String(error)}`,
-            });
-            this.db.run("UPDATE tasks SET enabled=0 WHERE id=?", [task.id]);
-          }
-        }
+        for (const task of tasks) this.enqueueDueTask(task, now);
       })
       .immediate();
   }
@@ -265,10 +273,18 @@ export class WorkStore {
       .immediate();
   }
   finish(id: number, state: string, output: Output): void {
-    this.db.transaction(() => {
-      const updated = this.db.run("UPDATE runs SET state=?,result=?,activity=?,heartbeat=NULL WHERE id=? AND result IS NULL", [state, JSON.stringify(output), state, id]);
-      if (updated.changes) reviewWorkerResult(this, this.get(id)!);
-    }).immediate();
+    this.db
+      .transaction(() => {
+        const updated = this.db.run(
+          "UPDATE runs SET state=?,result=?,activity=?,heartbeat=NULL WHERE id=? AND result IS NULL",
+          [state, JSON.stringify(output), state, id],
+        );
+        if (updated.changes) {
+          const completed = this.get(id);
+          if (completed) reviewWorkerResult(this, completed);
+        }
+      })
+      .immediate();
   }
   recover(): void {
     // Interrupted tools may already have performed external actions. Keep checkpoints;
@@ -281,11 +297,25 @@ export class WorkStore {
         text: `Work #${run.id} was interrupted by a restart. Its conversation and checkpoint are saved. Use /resume ${run.id} to continue after checking completed actions.`,
       });
   }
+  private prepareWorkerForResume(workerId: number): void {
+    const worker = getWorker(this, workerId);
+    if (!worker) throw new Error(`Worker #${workerId} not found`);
+    if (
+      this.db
+        .query("SELECT 1 FROM runs WHERE worker_id=? AND state IN ('running','steering')")
+        .get(worker.id)
+    )
+      throw new Error(
+        "Worker is still stopping; wait for its active run to settle before resuming",
+      );
+    assertWorkerCapacity(this, worker);
+    this.db.run("UPDATE workers SET stopped=0 WHERE id=?", [worker.id]);
+  }
   resume(id: number): Work {
     return this.db
       .transaction(() => {
         const run = this.get(id);
-        if (!run || !["interrupted", "failed", "cancelled"].includes(run.state))
+        if (!(run && ["interrupted", "failed", "cancelled"].includes(run.state)))
           throw new Error("Only interrupted, failed or cancelled work can be resumed");
         const resumed = this.db
           .query(
@@ -298,23 +328,20 @@ export class WorkStore {
             `Work was already resumed as #${resumed.id} (${resumed.state}); inspect that run before continuing`,
           );
         }
-        if (run.worker_id) {
-          const worker = getWorker(this, run.worker_id)!;
-          if (this.db.query("SELECT 1 FROM runs WHERE worker_id=? AND state IN ('running','steering')").get(worker.id))
-            throw new Error("Worker is still stopping; wait for its active run to settle before resuming");
-          assertWorkerCapacity(this, worker);
-          this.db.run("UPDATE workers SET stopped=0 WHERE id=?", [worker.id]);
-        }
+        if (run.worker_id) this.prepareWorkerForResume(run.worker_id);
         const next = this.enqueue(
           run.kind,
           run.key,
           { ...JSON.parse(run.body), resumeOf: id },
           run.task_id,
         );
-        if (run.worker_id) this.db.run("UPDATE runs SET worker_id=? WHERE id=?", [run.worker_id, next.id]);
+        if (run.worker_id)
+          this.db.run("UPDATE runs SET worker_id=? WHERE id=?", [run.worker_id, next.id]);
         // A resumed chief review reads the same saved reports, without rerunning the worker.
         this.db.run("UPDATE worker_reports SET review_run=? WHERE review_run=?", [next.id, id]);
-        return this.get(next.id)!;
+        const saved = this.get(next.id);
+        if (!saved) throw new Error(`Failed to reload resumed run #${next.id}`);
+        return saved;
       })
       .immediate();
   }

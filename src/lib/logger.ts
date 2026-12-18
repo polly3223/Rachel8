@@ -8,8 +8,7 @@ const LEVELS: Record<LogLevel, number> = {
 };
 
 // Read directly from process.env to avoid circular dependency with config module.
-const currentLevel: LogLevel =
-  (process.env["LOG_LEVEL"] as LogLevel | undefined) ?? "info";
+const currentLevel: LogLevel = (process.env["LOG_LEVEL"] as LogLevel | undefined) ?? "info";
 
 function shouldLog(level: LogLevel): boolean {
   return LEVELS[level] >= LEVELS[currentLevel];
@@ -34,8 +33,16 @@ function logAtLevel(level: LogLevel, msg: string, ctx?: Record<string, unknown>)
 }
 
 export const logger = {
-  debug(msg: string, ctx?: Record<string, unknown>): void { logAtLevel("debug", msg, ctx); },
-  info(msg: string, ctx?: Record<string, unknown>): void  { logAtLevel("info", msg, ctx); },
-  warn(msg: string, ctx?: Record<string, unknown>): void  { logAtLevel("warn", msg, ctx); },
-  error(msg: string, ctx?: Record<string, unknown>): void { logAtLevel("error", msg, ctx); },
+  debug(msg: string, ctx?: Record<string, unknown>): void {
+    logAtLevel("debug", msg, ctx);
+  },
+  info(msg: string, ctx?: Record<string, unknown>): void {
+    logAtLevel("info", msg, ctx);
+  },
+  warn(msg: string, ctx?: Record<string, unknown>): void {
+    logAtLevel("warn", msg, ctx);
+  },
+  error(msg: string, ctx?: Record<string, unknown>): void {
+    logAtLevel("error", msg, ctx);
+  },
 };

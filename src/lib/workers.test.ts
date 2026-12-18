@@ -1,16 +1,25 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { WorkStore, type Work } from "./work-store.ts";
 import { WorkRunner } from "./tasks.ts";
+import { type Work, WorkStore } from "./work-store.ts";
 import {
   dispatchWorkerMessages,
   getWorker,
   manageWorker,
   stopWorker,
+  type Worker,
   workerBoard,
   workerReviewInput,
-  type Worker,
 } from "./workers.ts";
+
+function must<T>(value: T | null | undefined, label = "value"): T {
+  if (value === null || value === undefined) throw new Error(`Missing expected ${label}`);
+  return value;
+}
+
+function firstRunId(worker: Worker & { runs: Work[] }): number {
+  return must(worker.runs[0], "initial worker run").id;
+}
 
 function setup(path = ":memory:") {
   const store = new WorkStore(path);
@@ -31,30 +40,29 @@ const settle = () => Bun.sleep(15);
 test("global queue capacity covers starts, messages and explicit recovery without orphan workers", () => {
   const { store, start, act } = setup();
   const failed = start("failed");
-  store.finish(failed.runs[0]!.id, "failed", { text: "Paused" });
+  store.finish(firstRunId(failed), "failed", { text: "Paused" });
   const workers = Array.from({ length: 32 }, (_, i) => start(`job-${i}`));
   expect(() => start("overflow")).toThrow("queue is full");
   expect(store.db.query("SELECT count(*) AS n FROM workers").get()).toEqual({ n: 33 });
   expect(() =>
-    act({ action: "message", id: workers[0]!.id, requestId: "next", message: "More" }),
+    act({ action: "message", id: must(workers[0]).id, requestId: "next", message: "More" }),
   ).toThrow("queue is full");
-  expect(() => store.resume(failed.runs[0]!.id)).toThrow("queue is full");
+  expect(() => store.resume(firstRunId(failed))).toThrow("queue is full");
   expect(getWorker(store, failed.id)?.stopped).toBe(1);
 });
 
 test("failure to save a review rolls back worker completion rather than losing the handoff", () => {
   const { store, start } = setup();
   const worker = start();
+  const initialId = firstRunId(worker);
   store.db.exec(
     "CREATE TRIGGER reject_review BEFORE INSERT ON worker_reports BEGIN SELECT RAISE(ABORT,'disk test'); END",
   );
-  expect(() => store.finish(worker.runs[0]!.id, "succeeded", { text: "Evidence" })).toThrow(
-    "disk test",
-  );
-  expect(store.get(worker.runs[0]!.id)?.result).toBeNull();
+  expect(() => store.finish(initialId, "succeeded", { text: "Evidence" })).toThrow("disk test");
+  expect(store.get(initialId)?.result).toBeNull();
   expect(store.recent()).toHaveLength(2);
   store.db.exec("DROP TRIGGER reject_review");
-  store.finish(worker.runs[0]!.id, "succeeded", { text: "Evidence" });
+  store.finish(initialId, "succeeded", { text: "Evidence" });
   expect(store.recent()).toHaveLength(3);
 });
 
@@ -72,7 +80,7 @@ test("worker starts and addressed messages are idempotent, scoped and bounded", 
     "does not belong",
   );
   expect(() =>
-    manageWorker(store, worker.runs[0]!.id, { action: "start", name: "child", prompt: "x" }),
+    manageWorker(store, firstRunId(worker), { action: "start", name: "child", prompt: "x" }),
   ).toThrow("chief");
   const message = {
     action: "message",
@@ -89,60 +97,61 @@ test("worker starts and addressed messages are idempotent, scoped and bounded", 
 
 test("two workers run while a new chief turn stays executable; per-worker turns serialize", async () => {
   const { store, chief, start, act } = setup();
-  const a = start(),
-    b = start("beta"),
-    c = start("gamma");
+  const a = start();
+  const b = start("beta");
+  const c = start("gamma");
   act({ action: "message", id: a.id, requestId: "next", message: "Follow-up" });
-  await dispatchWorkerMessages(store, async () => false);
+  await dispatchWorkerMessages(store, () => Promise.resolve(false));
   store.finish(chief.id, "succeeded", { text: "" });
   const chat = store.enqueue("telegram", chief.key, {});
   const started: number[] = [];
   const runner = new WorkRunner(store, {
     owner: 123456789,
-    send: async () => 1,
-    execute: async (run, signal) => {
+    send: () => Promise.resolve(1),
+    execute: (run, signal) => {
       started.push(run.id);
-      return new Promise((_, reject) =>
-        signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
-      );
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true });
+      });
     },
   });
   runner.tick();
-  expect(started).toEqual([chat.id, a.runs[0]!.id, b.runs[0]!.id]);
-  expect(store.get(c.runs[0]!.id)?.state).toBe("queued");
+  expect(started).toEqual([chat.id, firstRunId(a), firstRunId(b)]);
+  expect(store.get(firstRunId(c))?.state).toBe("queued");
   expect(started).toHaveLength(3);
   await runner.shutdown();
 });
 
 test("completion is atomic, batched once and delivered through the original chief after it returns", async () => {
   const { store, chief, start } = setup();
-  const a = start(),
-    b = start("beta");
+  const a = start();
+  const b = start("beta");
   store.finish(chief.id, "succeeded", { text: "" });
   for (const worker of [a, b])
-    store.finish(worker.runs[0]!.id, "succeeded", {
+    store.finish(firstRunId(worker), "succeeded", {
       text: `Evidence ${worker.name}`,
       artifacts: ["/saved/file.txt"],
     });
-  store.finish(a.runs[0]!.id, "succeeded", { text: "duplicate" });
+  store.finish(firstRunId(a), "succeeded", { text: "duplicate" });
   const reviews = store.recent().filter((r) => JSON.parse(r.body).workerReview);
   expect(reviews).toHaveLength(1);
-  expect(reviews[0]!.key).toBe(chief.key);
-  expect(workerReviewInput(store, reviews[0]!.id)).toContain("Evidence alpha");
-  expect(workerReviewInput(store, reviews[0]!.id)).toContain("Evidence beta");
-  expect(workerReviewInput(store, reviews[0]!.id)).not.toContain("duplicate");
+  const review = must(reviews[0], "worker review");
+  expect(review.key).toBe(chief.key);
+  expect(workerReviewInput(store, review.id)).toContain("Evidence alpha");
+  expect(workerReviewInput(store, review.id)).toContain("Evidence beta");
+  expect(workerReviewInput(store, review.id)).not.toContain("duplicate");
   const sent: string[] = [];
   const runner = new WorkRunner(store, {
     owner: 123456789,
-    execute: async () => ({ text: "" }),
-    send: async (item) => {
-      sent.push(item.text!);
-      return 1;
+    execute: () => Promise.resolve({ text: "" }),
+    send: (item) => {
+      sent.push(item.text ?? "");
+      return Promise.resolve(1);
     },
   });
   await runner.deliver();
   expect(sent).toEqual([]);
-  store.finish(reviews[0]!.id, "succeeded", { text: "Reviewed both workers" });
+  store.finish(review.id, "succeeded", { text: "Reviewed both workers" });
   await runner.deliver();
   await runner.deliver();
   expect(sent).toEqual(["Reviewed both workers"]);
@@ -152,10 +161,10 @@ test("completion is atomic, batched once and delivered through the original chie
 test("a chief and its completion review cannot execute concurrently", () => {
   const { store, chief, start } = setup();
   const worker = start();
-  store.finish(worker.runs[0]!.id, "succeeded", { text: "Done" });
+  store.finish(firstRunId(worker), "succeeded", { text: "Done" });
   expect(store.claim("telegram")).toBeNull();
   store.finish(chief.id, "succeeded", { text: "Done" });
-  expect(JSON.parse(store.claim("telegram")!.body).workerReview).toBe(true);
+  expect(JSON.parse(must(store.claim("telegram")).body).workerReview).toBe(true);
 });
 
 test("acknowledged steering is never executed as another turn or repeated", async () => {
@@ -169,19 +178,19 @@ test("acknowledged steering is never executed as another turn or repeated", asyn
     message: "Corrected scope",
   }) as Work;
   const sent: string[] = [];
-  const steer = async (key: string, text: string) => {
+  const steer = (key: string, text: string) => {
     sent.push(`${key}: ${text}`);
-    return true;
+    return Promise.resolve(true);
   };
   await dispatchWorkerMessages(store, steer);
   await dispatchWorkerMessages(store, steer);
   expect(sent).toEqual([`worker:${worker.id}: Corrected scope`]);
   expect(store.get(message.id)?.state).toBe("steered");
-  store.finish(worker.runs[0]!.id, "succeeded", { text: "Applied correction" });
+  store.finish(firstRunId(worker), "succeeded", { text: "Applied correction" });
   expect(store.claim("task")).toBeNull();
   expect(workerBoard(store, "123456789")[0]).toMatchObject({
     state: "succeeded",
-    run_id: worker.runs[0]!.id,
+    run_id: firstRunId(worker),
   });
 });
 
@@ -202,25 +211,23 @@ test("new follow-ups cannot overtake older queued instructions when steering bec
     message: "Second",
   }) as Work;
   let calls = 0;
-  await dispatchWorkerMessages(store, async () => ++calls > 1);
+  await dispatchWorkerMessages(store, () => Promise.resolve(++calls > 1));
   expect(calls).toBe(1);
   expect(store.get(first.id)?.state).toBe("queued");
   expect(store.get(second.id)?.state).toBe("queued");
-  store.finish(worker.runs[0]!.id, "succeeded", { text: "Initial done" });
+  store.finish(firstRunId(worker), "succeeded", { text: "Initial done" });
   expect(store.claim("task")?.id).toBe(first.id);
   expect(store.claim("task")).toBeNull();
 });
 
 test("unavailable steering and a definitively ended turn become one queued follow-up", async () => {
   for (const steer of [
-    async () => false,
-    async () => {
-      throw new Error("no active turn");
-    },
+    () => Promise.resolve(false),
+    () => Promise.reject(new Error("no active turn")),
   ]) {
     const { store, start, act } = setup();
     const worker = start();
-    store.finish(worker.runs[0]!.id, "succeeded", { text: "Done" });
+    store.finish(firstRunId(worker), "succeeded", { text: "Done" });
     const message = act({
       action: "message",
       id: worker.id,
@@ -250,9 +257,9 @@ test("ambiguous steering pauses the worker and cancels queued follow-ups, withou
     message: "Later",
   }) as Work;
   let calls = 0;
-  await dispatchWorkerMessages(store, async () => {
+  await dispatchWorkerMessages(store, () => {
     calls++;
-    throw new Error("Timeout after send");
+    return Promise.reject(new Error("Timeout after send"));
   });
   expect(calls).toBe(1);
   expect(store.get(first.id)?.state).toBe("interrupted");
@@ -271,14 +278,8 @@ test("stopping during an in-flight steer cannot resurrect a follow-up", async ()
     requestId: "one",
     message: "Correction",
   }) as Work;
-  let ack!: (sent: boolean) => void;
-  const sending = dispatchWorkerMessages(
-    store,
-    () =>
-      new Promise((resolve) => {
-        ack = resolve;
-      }),
-  );
+  const { promise: pendingSteer, resolve: ack } = Promise.withResolvers<boolean>();
+  const sending = dispatchWorkerMessages(store, () => pendingSteer);
   stopWorker(store, worker.id);
   ack(true);
   await sending;
@@ -288,35 +289,40 @@ test("stopping during an in-flight steer cannot resurrect a follow-up", async ()
 
 test("stop aborts its worker and cancels its queue without stopping siblings", async () => {
   const { store, start, act } = setup();
-  const a = start(),
-    b = start("beta");
+  const a = start();
+  const b = start("beta");
   const signals = new Map<number, AbortSignal>();
   const runner = new WorkRunner(store, {
     owner: 123456789,
-    send: async () => 1,
-    execute: async (run, signal) => {
+    send: () => Promise.resolve(1),
+    execute: (run, signal) => {
       signals.set(run.id, signal);
-      return new Promise((_, reject) =>
-        signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
-      );
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true });
+      });
     },
   });
   runner.tick();
   const message = act({ action: "message", id: a.id, requestId: "one", message: "Later" }) as Work;
-  runner.stop(a.runs[0]!.id);
+  runner.stop(firstRunId(a));
   await settle();
-  expect(signals.get(a.runs[0]!.id)?.aborted).toBe(true);
-  expect(signals.get(b.runs[0]!.id)?.aborted).toBe(false);
+  expect(signals.get(firstRunId(a))?.aborted).toBe(true);
+  expect(signals.get(firstRunId(b))?.aborted).toBe(false);
   expect(store.get(message.id)?.state).toBe("cancelled");
   await runner.shutdown();
 });
 
 test("restart preserves completed handoffs and interrupts uncertain sends without repeating work", () => {
-  const path = join(Bun.env["SHARED_FOLDER_PATH"]!, "workers-restart.db");
+  const path = join(
+    must(Bun.env["SHARED_FOLDER_PATH"], "SHARED_FOLDER_PATH"),
+    "workers-restart.db",
+  );
   const { store, start, act, chief } = setup(path);
-  const a = start(),
-    b = start("beta");
-  store.finish(a.runs[0]!.id, "succeeded", { text: "Saved evidence" });
+  const a = start();
+  const b = start("beta");
+  const aRunId = firstRunId(a);
+  const bRunId = firstRunId(b);
+  store.finish(aRunId, "succeeded", { text: "Saved evidence" });
   store.claim("task");
   const message = act({
     action: "message",
@@ -331,15 +337,15 @@ test("restart preserves completed handoffs and interrupts uncertain sends withou
   const reopened = new WorkStore(path);
   reopened.recover();
   expect(reopened.session("codex", `worker:${b.id}`)).toBe("saved-session");
-  expect(reopened.get(b.runs[0]!.id)?.state).toBe("interrupted");
+  expect(reopened.get(bRunId)?.state).toBe("interrupted");
   expect(reopened.get(message.id)?.state).not.toBe("queued");
   expect(reopened.claim("task")).toBeNull();
   expect(
-    reopened.db.query("SELECT count(*) AS n FROM worker_reports WHERE run_id=?").get(a.runs[0]!.id),
+    reopened.db.query("SELECT count(*) AS n FROM worker_reports WHERE run_id=?").get(aRunId),
   ).toEqual({ n: 1 });
-  const resumed = reopened.resume(b.runs[0]!.id);
+  const resumed = reopened.resume(bRunId);
   expect(resumed.worker_id).toBe(b.id);
-  expect(reopened.resume(b.runs[0]!.id).id).toBe(resumed.id);
+  expect(reopened.resume(bRunId).id).toBe(resumed.id);
   expect(reopened.claim("task")?.id).toBe(resumed.id);
   reopened.db.close();
 });
@@ -347,9 +353,9 @@ test("restart preserves completed handoffs and interrupts uncertain sends withou
 test("resuming a failed chief review preserves reports and never restarts its worker", () => {
   const { store, chief, start } = setup();
   const a = start();
-  store.finish(a.runs[0]!.id, "succeeded", { text: "Evidence retained" });
+  store.finish(firstRunId(a), "succeeded", { text: "Evidence retained" });
   store.finish(chief.id, "succeeded", { text: "" });
-  const review = store.claim("telegram")!;
+  const review = must(store.claim("telegram"), "chief review");
   store.finish(review.id, "failed", { text: "capacity" });
   const resumed = store.resume(review.id);
   expect(workerReviewInput(store, resumed.id)).toContain("Evidence retained");
@@ -368,6 +374,6 @@ test("worker budget limits follow-ups and recovery; roster keeps old active work
   }
   expect(workerBoard(store, "123456789")).toHaveLength(1);
   expect(workerBoard(store, "987654321")).toEqual([]);
-  store.finish(a.runs[0]!.id, "failed", { text: "capacity" });
-  expect(() => store.resume(a.runs[0]!.id)).toThrow("turn limit");
+  store.finish(firstRunId(a), "failed", { text: "capacity" });
+  expect(() => store.resume(firstRunId(a))).toThrow("turn limit");
 });

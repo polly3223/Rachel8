@@ -1,28 +1,33 @@
 import { env } from "../config/env.ts";
 import { errorMessage } from "../lib/errors.ts";
-import { formatProviderName, type AIProvider } from "./provider.ts";
 import { resolveCliPath } from "./cli-path.ts";
+import { type AIProvider, formatProviderName } from "./provider.ts";
+
+const ANTIGRAVITY_AUTH_FAILURE_RE =
+  /authentication required|not (logged|signed) in|unauthenticated|please (log|sign) in/;
 
 class CommandFailure extends Error {
-  constructor(
-    message: string,
-    readonly stdout: string,
-    readonly stderr: string,
-    readonly exitCode: number,
-  ) {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+
+  constructor(message: string, stdout: string, stderr: string, exitCode: number) {
     super(message);
+    this.stdout = stdout;
+    this.stderr = stderr;
+    this.exitCode = exitCode;
   }
 }
 
 export class ProviderAuthError extends Error {
-  constructor(
-    readonly provider: AIProvider,
-    detail?: string,
-  ) {
+  readonly provider: AIProvider;
+
+  constructor(provider: AIProvider, detail?: string) {
     const providerName = formatProviderName(provider);
     super(
       `${providerName} is logged out. Run /login to reconnect.${detail ? ` ${detail}` : ""}`.trim(),
     );
+    this.provider = provider;
   }
 }
 
@@ -99,16 +104,13 @@ export async function assertProviderAuthenticated(
   if (provider === "codex") await assertCodexAuthenticated();
 }
 
-export function isProviderAuthFailure(
-  provider: AIProvider,
-  error: unknown,
-): boolean {
+export function isProviderAuthFailure(provider: AIProvider, error: unknown): boolean {
   if (error instanceof ProviderAuthError) {
     return true;
   }
 
   const msg = errorMessage(error).toLowerCase();
-  if (provider === "antigravity") return /authentication required|not (logged|signed) in|unauthenticated|please (log|sign) in/.test(msg);
+  if (provider === "antigravity") return ANTIGRAVITY_AUTH_FAILURE_RE.test(msg);
 
   if (provider === "claudecode") {
     return msg.includes("not logged in") || msg.includes("run /login");
@@ -121,38 +123,51 @@ export function isProviderAuthFailure(
   );
 }
 
+async function getClaudeAuthStatus(): Promise<{
+  provider: AIProvider;
+  loggedIn: boolean;
+  detail: string;
+}> {
+  const claude = await resolveCliPath("claudecode");
+  const { stdout, stderr, exitCode } = await runCommand([claude, "auth", "status"]);
+  const detail = (stdout || stderr).trim();
+  if (exitCode !== 0) {
+    return { provider: "claudecode", loggedIn: false, detail };
+  }
+  try {
+    const parsed = JSON.parse(stdout) as { loggedIn?: boolean; email?: string };
+    const suffix = parsed.email ? ` (${parsed.email})` : "";
+    return {
+      provider: "claudecode",
+      loggedIn: parsed.loggedIn === true,
+      detail: parsed.loggedIn === true ? `Logged in${suffix}` : "Not logged in",
+    };
+  } catch {
+    return {
+      provider: "claudecode",
+      loggedIn: !detail.toLowerCase().includes("not logged in"),
+      detail,
+    };
+  }
+}
+
 export async function getProviderAuthStatus(
   provider: AIProvider = env.AI_PROVIDER,
 ): Promise<{ provider: AIProvider; loggedIn: boolean; detail: string }> {
   if (provider === "antigravity") {
-    const { exitCode, stdout, stderr } = await runCommand([await resolveCliPath(provider), "models"]);
-    if (exitCode && !isProviderAuthFailure(provider, stdout + stderr)) throw new Error("Antigravity model discovery failed");
-    return { provider, loggedIn: exitCode === 0, detail: exitCode === 0 ? "Logged in" : "Not logged in" };
+    const { exitCode, stdout, stderr } = await runCommand([
+      await resolveCliPath(provider),
+      "models",
+    ]);
+    if (exitCode && !isProviderAuthFailure(provider, `${stdout}${stderr}`))
+      throw new Error("Antigravity model discovery failed");
+    return {
+      provider,
+      loggedIn: exitCode === 0,
+      detail: exitCode === 0 ? "Logged in" : "Not logged in",
+    };
   }
-  if (provider === "claudecode") {
-    const claude = await resolveCliPath("claudecode");
-    const { stdout, stderr, exitCode } = await runCommand([claude, "auth", "status"]);
-    const detail = (stdout || stderr).trim();
-    if (exitCode !== 0) {
-      return { provider, loggedIn: false, detail };
-    }
-
-    try {
-      const parsed = JSON.parse(stdout) as { loggedIn?: boolean; email?: string };
-      const suffix = parsed.email ? ` (${parsed.email})` : "";
-      return {
-        provider,
-        loggedIn: parsed.loggedIn === true,
-        detail: parsed.loggedIn === true ? `Logged in${suffix}` : "Not logged in",
-      };
-    } catch {
-      return {
-        provider,
-        loggedIn: !detail.toLowerCase().includes("not logged in"),
-        detail,
-      };
-    }
-  }
+  if (provider === "claudecode") return getClaudeAuthStatus();
 
   const codex = await resolveCliPath("codex");
   const { stdout, stderr, exitCode } = await runCommand([codex, "login", "status"]);

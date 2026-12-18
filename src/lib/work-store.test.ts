@@ -1,27 +1,36 @@
-import { describe, test, expect } from "bun:test";
-import { WorkStore, migrateLegacyDb, nextCron } from "./work-store.ts";
-import { WorkRunner, executeShellTask } from "./tasks.ts";
 import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeShellTask, WorkRunner } from "./tasks.ts";
+import { migrateLegacyDb, nextCron, WorkStore } from "./work-store.ts";
 
 const fresh = () => new WorkStore(":memory:");
-const tick = () => new Promise((r) => setTimeout(r, 10));
+const tick = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 10);
+  });
+const sharedDir = () => {
+  const dir = Bun.env["SHARED_FOLDER_PATH"];
+  if (!dir) throw new Error("Missing SHARED_FOLDER_PATH in test environment");
+  return dir;
+};
+
 describe("durable work", () => {
   test("stopping queued work leaves its running sibling intact; shutdown records interruption", async () => {
     const store = fresh();
-    const first = store.enqueue("telegram", "owner", {}),
-      second = store.enqueue("telegram", "owner", {});
+    const first = store.enqueue("telegram", "owner", {});
+    const second = store.enqueue("telegram", "owner", {});
     let activeSignal: AbortSignal | undefined;
     const runner = new WorkRunner(store, {
       owner: 123456789,
-      send: async () => 1,
-      execute: async (_run, signal) => {
+      send: () => Promise.resolve(1),
+      execute: (_run, signal) => {
         activeSignal = signal;
-        return new Promise((_, reject) =>
-          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-        );
+        return new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
       },
     });
     runner.tick();
@@ -32,7 +41,7 @@ describe("durable work", () => {
     expect(store.get(first.id)?.state).toBe("interrupted");
   });
   test("pre-agent task constraints migrate without losing reminders", () => {
-    const path = `${Bun.env["SHARED_FOLDER_PATH"]}/pre-agent.db`;
+    const path = `${sharedDir()}/pre-agent.db`;
     const db = new Database(path);
     db.exec(
       "CREATE TABLE tasks(id INTEGER PRIMARY KEY,name TEXT,type TEXT CHECK(type IN ('bash','reminder','cleanup')),data TEXT,cron TEXT,next_run INTEGER,enabled INTEGER DEFAULT 1); INSERT INTO tasks VALUES(1,'saved','reminder','{}',NULL,123,1)",
@@ -47,7 +56,7 @@ describe("durable work", () => {
     store.db.close();
   });
   test("migration preserves legacy rows and UTC schedules", () => {
-    const path = join(Bun.env["SHARED_FOLDER_PATH"]!, "legacy.db");
+    const path = join(sharedDir(), "legacy.db");
     const db = new Database(path);
     db.exec(
       "CREATE TABLE tasks(id INTEGER PRIMARY KEY,name TEXT,type TEXT,data TEXT,cron TEXT,next_run INTEGER,enabled INTEGER); INSERT INTO tasks VALUES(5,'legacy','reminder','{\"message\":\"hello\"}','0 9 * * *',123,1)",
@@ -61,7 +70,7 @@ describe("durable work", () => {
     });
   });
   test("session rows survive concurrent conversations and reload", async () => {
-    const path = join(Bun.env["SHARED_FOLDER_PATH"]!, "sessions.db");
+    const path = join(sharedDir(), "sessions.db");
     const store = new WorkStore(path);
     await Promise.all(
       Array.from({ length: 30 }, async (_, i) => {
@@ -148,7 +157,8 @@ describe("durable work", () => {
     const store = fresh();
     store.add("job", "agent", { prompt: "continue", context: "project" });
     store.due();
-    const run = store.claim()!;
+    const run = store.claim();
+    if (!run) throw new Error("Expected claimed run");
     expect(store.get(run.id)?.state).toBe("running");
     store.recover();
     expect(store.get(run.id)?.state).toBe("interrupted");
@@ -158,17 +168,17 @@ describe("durable work", () => {
     expect(store.recent()).toHaveLength(2);
   });
   test("later messages wait for an earlier album to finish collecting", () => {
-    const store = fresh(),
-      now = Date.now();
+    const store = fresh();
+    const now = Date.now();
     const album = store.enqueue("telegram", "owner", {}, null, now + 1200);
     store.enqueue("telegram", "owner", {});
     expect(store.claim("telegram", now + 500)).toBeNull();
     expect(store.claim("telegram", now + 1500)?.id).toBe(album.id);
   });
   test("restart retains completed chunks and only sends the remaining saved result", async () => {
-    const path = `${Bun.env["SHARED_FOLDER_PATH"]}/delivery-restart.db`;
-    const original = new WorkStore(path),
-      run = original.enqueue("telegram", "123456789", {});
+    const path = `${sharedDir()}/delivery-restart.db`;
+    const original = new WorkStore(path);
+    const run = original.enqueue("telegram", "123456789", {});
     original.finish(run.id, "succeeded", { text: "unused" });
     original.db.run("UPDATE runs SET delivery=?,delivered=1 WHERE id=?", [
       JSON.stringify([
@@ -178,16 +188,14 @@ describe("durable work", () => {
       run.id,
     ]);
     original.db.close();
-    const reopened = new WorkStore(path),
-      sent: string[] = [];
+    const reopened = new WorkStore(path);
+    const sent: string[] = [];
     const runner = new WorkRunner(reopened, {
       owner: 123456789,
-      execute: async () => {
-        throw new Error("Must not execute");
-      },
-      send: async (item) => {
-        sent.push(item.text!);
-        return 73;
+      execute: () => Promise.reject(new Error("Must not execute")),
+      send: (item) => {
+        sent.push(item.text ?? "");
+        return Promise.resolve(73);
       },
     });
     reopened.recover();
@@ -200,14 +208,14 @@ describe("durable work", () => {
     reopened.db.close();
   });
   test("cancelling a shell task terminates its child process group", async () => {
-    const path = `${Bun.env["SHARED_FOLDER_PATH"]}/must-not-exist`;
+    const path = `${sharedDir()}/must-not-exist`;
     const ready = `${path}-ready`;
     const task = fresh().add("shell", "bash", {
       command: `touch '${ready}'; (sleep 0.4; touch '${path}') & wait`,
     });
     const controller = new AbortController();
     const work = executeShellTask(task, controller.signal);
-    void work.catch(() => {});
+    work.catch(() => undefined);
     for (let i = 0; i < 50 && !(await Bun.file(ready).exists()); i++) await Bun.sleep(5);
     controller.abort();
     await expect(work).rejects.toThrow();
@@ -223,7 +231,8 @@ describe("durable work", () => {
       { cron: "* * * * *" },
     );
     store.due(task.next_run);
-    const first = store.claim(undefined, task.next_run)!;
+    const first = store.claim(undefined, task.next_run);
+    if (!first) throw new Error("Expected claimed recurring run");
     store.due(task.next_run + 600_000);
     expect(store.recent()).toHaveLength(1);
     store.enqueue("task", first.key, {});
@@ -234,20 +243,20 @@ describe("durable work", () => {
   test("delivery failure resumes at the unsent chunk without rerunning execution", async () => {
     const store = fresh();
     store.enqueue("telegram", "123456789", {});
-    let executions = 0,
-      sends = 0;
+    let executions = 0;
+    let sends = 0;
     const delivered: string[] = [];
     const runner = new WorkRunner(store, {
       owner: 123456789,
-      execute: async () => {
+      execute: () => {
         executions++;
-        return { text: "A".repeat(40000) };
+        return Promise.resolve({ text: "A".repeat(40000) });
       },
-      send: async (item) => {
+      send: (item) => {
         sends++;
-        if (sends === 2) throw new Error("network down");
-        delivered.push(item.text!);
-        return sends;
+        if (sends === 2) return Promise.reject(new Error("network down"));
+        delivered.push(item.text ?? "");
+        return Promise.resolve(sends);
       },
     });
     runner.tick();
@@ -264,22 +273,28 @@ describe("durable work", () => {
     await runner.shutdown();
   });
   test("delivery backoff holds later replies to the same destination across restart", async () => {
-    const path = `${Bun.env["SHARED_FOLDER_PATH"]}/ordered-delivery.db`;
+    const path = `${sharedDir()}/ordered-delivery.db`;
     const original = new WorkStore(path);
     const first = original.enqueue("task", "scheduled:example", {});
     original.finish(first.id, "succeeded", { text: "first" });
-    for (const [chat, text] of [["101", "second"], ["202", "other"]] as const) {
+    for (const [chat, text] of [
+      ["101", "second"],
+      ["202", "other"],
+    ] as const) {
       const run = original.enqueue("telegram", chat, {});
       original.finish(run.id, "succeeded", { text });
     }
     const sent: string[] = [];
     let calls = 0;
-    const hooks = { owner: 101, execute: async () => { throw Error("Unexpected execution"); },
-      send: async (item: { text?: string }) => {
-        if (++calls === 1) throw Error("Temporary send failure");
-        sent.push(item.text!);
-        return calls;
-      } };
+    const hooks = {
+      owner: 101,
+      execute: () => Promise.reject(new Error("Unexpected execution")),
+      send: (item: { text?: string }) => {
+        if (++calls === 1) return Promise.reject(new Error("Temporary send failure"));
+        sent.push(item.text ?? "");
+        return Promise.resolve(calls);
+      },
+    };
     await new WorkRunner(original, hooks).deliver();
     expect(sent).toEqual(["other"]);
     original.db.close();
@@ -295,18 +310,23 @@ describe("durable work", () => {
   test("a saved rich table above 4096 characters is delivered whole with one receipt", async () => {
     const store = fresh();
     const run = store.enqueue("telegram", "123456789", {});
-    const text = "| Feature | Result |\n| --- | --- |\n" + "| Markdown | **Pass** |\n".repeat(200);
+    const text = `| Feature | Result |\n| --- | --- |\n${"| Markdown | **Pass** |\n".repeat(200)}`;
     store.finish(run.id, "succeeded", { text });
     const sent: string[] = [];
     const runner = new WorkRunner(store, {
       owner: 123456789,
-      execute: async () => { throw new Error("Completed work must not execute again"); },
-      send: async (item) => { sent.push(item.text!); return 123; },
+      execute: () => Promise.reject(new Error("Completed work must not execute again")),
+      send: (item) => {
+        sent.push(item.text ?? "");
+        return Promise.resolve(123);
+      },
     });
     await runner.deliver();
     expect(sent).toEqual([text]);
     expect(store.get(run.id)?.delivered).toBe(-1);
-    expect(store.db.query("SELECT message_id FROM delivery_receipts").all()).toEqual([{ message_id: 123 }]);
+    expect(store.db.query("SELECT message_id FROM delivery_receipts").all()).toEqual([
+      { message_id: 123 },
+    ]);
     await runner.shutdown();
   });
   test("capacity failures are recorded without automatic model or execution retries", async () => {
@@ -315,11 +335,11 @@ describe("durable work", () => {
     let calls = 0;
     const runner = new WorkRunner(store, {
       owner: 123456789,
-      execute: async () => {
+      execute: () => {
         calls++;
-        throw new Error("Selected model is at capacity");
+        return Promise.reject(new Error("Selected model is at capacity"));
       },
-      send: async () => 1,
+      send: () => Promise.resolve(1),
     });
     runner.tick();
     await tick();

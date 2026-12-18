@@ -1,11 +1,11 @@
-import { z } from "zod";
-import { join } from "node:path";
 import { copyFile, mkdir } from "node:fs/promises";
-import { env } from "../config/env.ts";
+import { join } from "node:path";
+import { z } from "zod";
 import { getStore } from "../ai/session-store.ts";
-import { memoryTopics, searchMemory, loadContext, redactSecrets, redactRecord } from "./memory.ts";
+import { env } from "../config/env.ts";
 import { sendArtifact } from "../telegram/delivery.ts";
 import { MAX_SPEAK_CHARS, speakToOwner } from "../telegram/voice.ts";
+import { loadContext, memoryTopics, redactRecord, redactSecrets, searchMemory } from "./memory.ts";
 import type { TaskType } from "./work-store.ts";
 import { manageWorker, workerToolSchema } from "./workers.ts";
 
@@ -35,7 +35,8 @@ const schemas = {
   }),
 };
 const descriptions = {
-  rachel_workers: "Manage durable background workers as chief of staff: start a named bounded assignment, list/status, message with a stable requestId, or stop. Results return to this conversation for review. Reuse names/requestIds when retrying an uncertain tool call. No automatic retry of interrupted work; do not wait or poll for completion. Requires an active chief conversation.",
+  rachel_workers:
+    "Manage durable background workers as chief of staff: start a named bounded assignment, list/status, message with a stable requestId, or stop. Results return to this conversation for review. Reuse names/requestIds when retrying an uncertain tool call. No automatic retry of interrupted work; do not wait or poll for completion. Requires an active chief conversation.",
   rachel_tasks:
     "Schedule validated tasks (new cron schedules default to Europe/Rome), inspect runs, cancel a schedule, or save this run's checkpoint. Check completed actions before resuming. External actions still require the owner's authorization.",
   rachel_memory:
@@ -51,6 +52,51 @@ export const toolDefinitions = Object.entries(schemas).map(([name, schema]) => (
   description: descriptions[name as keyof typeof descriptions],
   inputSchema: z.toJSONSchema(schema),
 }));
+const BASE64_IMAGE_RE = /^(?:data:image\/\w+;base64,)?[A-Za-z0-9+/=\r\n]+$/;
+const DATA_URI_PREFIX_RE = /^data:[^,]+,/;
+
+function executeTasksCapability(
+  store: ReturnType<typeof getStore>,
+  input: unknown,
+  runId?: number,
+): unknown {
+  const args = schemas.rachel_tasks.parse(input);
+  switch (args.action) {
+    case "add":
+      if (runId && store.get(runId)?.worker_id)
+        throw new Error(
+          "Managed workers must return follow-up needs to their chief, not self-schedule",
+        );
+      return store.add(args.name ?? "", args.type as TaskType, args.data, args);
+    case "list":
+      return store.db
+        .query(
+          "SELECT id,name,type,cron,timezone,next_run FROM tasks WHERE enabled=1 ORDER BY next_run",
+        )
+        .all();
+    case "runs":
+      return store.recent().map((r) => ({
+        id: r.id,
+        key: r.key,
+        state: r.state,
+        activity: r.activity,
+        delivered: r.delivered,
+        attempts: r.attempts,
+      }));
+    case "cancel":
+      if (!args.name) throw new Error("Task name required");
+      store.cancelSchedule(args.name);
+      return { cancelled: args.name };
+    case "checkpoint":
+      if (!(runId && args.checkpoint)) throw new Error("An active run and checkpoint are required");
+      store.db.run("UPDATE runs SET checkpoint=? WHERE id=?", [
+        redactSecrets(args.checkpoint),
+        runId,
+      ]);
+      return { saved: true, runId };
+  }
+}
+
 export async function executeCapability(
   name: string,
   input: unknown,
@@ -58,53 +104,15 @@ export async function executeCapability(
 ): Promise<unknown> {
   const store = getStore();
   if (name === "rachel_workers") return manageWorker(store, runId, redactRecord(input));
-  if (name === "rachel_tasks") {
-    const args = schemas.rachel_tasks.parse(input);
-    switch (args.action) {
-      case "add":
-        if (runId && store.get(runId)?.worker_id) throw new Error("Managed workers must return follow-up needs to their chief, not self-schedule");
-        return store.add(args.name ?? "", args.type as TaskType, args.data, args);
-      case "list":
-        return store.db
-          .query(
-            "SELECT id,name,type,cron,timezone,next_run FROM tasks WHERE enabled=1 ORDER BY next_run",
-          )
-          .all();
-      case "runs":
-        return store
-          .recent()
-          .map((r) => ({
-            id: r.id,
-            key: r.key,
-            state: r.state,
-            activity: r.activity,
-            delivered: r.delivered,
-            attempts: r.attempts,
-          }));
-      case "cancel":
-        if (!args.name) throw new Error("Task name required");
-        store.cancelSchedule(args.name);
-        return { cancelled: args.name };
-      case "checkpoint":
-        if (!runId || !args.checkpoint)
-          throw new Error("An active run and checkpoint are required");
-        store.db.run("UPDATE runs SET checkpoint=? WHERE id=?", [
-          redactSecrets(args.checkpoint),
-          runId,
-        ]);
-        return { saved: true, runId };
-    }
-  }
+  if (name === "rachel_tasks") return executeTasksCapability(store, input, runId);
   if (name === "rachel_memory") {
     const args = schemas.rachel_memory.parse(input);
-    return args.topic
-      ? redactSecrets((await loadContext(args.topic)).slice(0, 30000))
-      : args.query
-        ? searchMemory(args.query)
-        : memoryTopics();
+    if (args.topic) return redactSecrets((await loadContext(args.topic)).slice(0, 30000));
+    return args.query ? searchMemory(args.query) : memoryTopics();
   }
   if (name === "rachel_artifact") {
-    if (runId && store.get(runId)?.worker_id) throw new Error("Return the artifact path to the chief for review and delivery");
+    if (runId && store.get(runId)?.worker_id)
+      throw new Error("Return the artifact path to the chief for review and delivery");
     const args = schemas.rachel_artifact.parse(input);
     return {
       messageId: await sendArtifact(
@@ -117,7 +125,9 @@ export async function executeCapability(
   }
   if (name === "rachel_speak") {
     if (runId && store.get(runId)?.worker_id)
-      throw new Error("Managed workers must return results to the chief instead of sending voice notes directly");
+      throw new Error(
+        "Managed workers must return results to the chief instead of sending voice notes directly",
+      );
     const args = schemas.rachel_speak.parse(input);
     return speakToOwner(args.text, {
       caption: args.caption,
@@ -127,6 +137,7 @@ export async function executeCapability(
   }
   throw new Error(`Unknown Rachel capability: ${name}`);
 }
+
 export async function persistArtifact(path?: string, data?: string): Promise<string | undefined> {
   const directory = join(env.SHARED_FOLDER_PATH, "telegram-files");
   await mkdir(directory, { recursive: true });
@@ -135,8 +146,9 @@ export async function persistArtifact(path?: string, data?: string): Promise<str
     await copyFile(path, destination);
     return destination;
   }
-  if (data && /^(?:data:image\/\w+;base64,)?[A-Za-z0-9+/=\r\n]+$/.test(data) && data.length > 100) {
-    await Bun.write(destination, Buffer.from(data.replace(/^data:[^,]+,/, ""), "base64"));
+  if (data && BASE64_IMAGE_RE.test(data) && data.length > 100) {
+    await Bun.write(destination, Buffer.from(data.replace(DATA_URI_PREFIX_RE, ""), "base64"));
     return destination;
   }
+  return undefined;
 }
