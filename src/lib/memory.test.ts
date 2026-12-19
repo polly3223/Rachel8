@@ -128,9 +128,9 @@ test("FTS5 indexes active, archive, core, and customer overviews with safe ranki
     // Punctuation and FTS5 operator queries never throw.
     expect(await searchMemory("?!", { db, sharedDir: dir })).toEqual([]);
     expect(await searchMemory("C++", { db, sharedDir: dir })).toEqual([]);
-    expect(() =>
+    await expect(
       searchMemory('NOT OR NEAR "quoted" (paren) ^boost', { db, sharedDir: dir }),
-    ).not.toThrow();
+    ).resolves.toEqual([]);
 
     // Incremental re-index after editing one file and removing another.
     const editedPath = join(ctxDir, "active-enclave.md");
