@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+
 import { connectCodex, RpcClient } from "./rpc.ts";
 
 const INVALID_CODEX_PROTOCOL_RE = /^Invalid Codex protocol message$/;

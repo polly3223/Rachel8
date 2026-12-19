@@ -3,7 +3,7 @@ import { redactSecrets } from "../src/lib/memory.ts";
 import { addTask, listTasks, removeTask } from "../src/lib/tasks.ts";
 import type { TaskType } from "../src/lib/work-store.ts";
 
-const [action, ...args] = process.argv.slice(2);
+const [action = "", ...args] = process.argv.slice(2);
 const flag = (name: string) => {
   const i = args.indexOf(name);
   if (i < 0) return;
@@ -18,7 +18,7 @@ switch (action) {
       throw new Error(
         "Usage: add <name> <type> <data-json> [--cron pattern] [--timezone Europe/Rome] [--delay ms]",
       );
-    const task = addTask(name, type as TaskType, JSON.parse(data), {
+    const task = addTask(name, type as TaskType, JSON.parse(data) as Record<string, unknown>, {
       cron: flag("--cron"),
       timezone: flag("--timezone"),
       delayMs: flag("--delay") === undefined ? undefined : Number(flag("--delay")),

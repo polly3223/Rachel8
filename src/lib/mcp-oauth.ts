@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+
 import {
   auth,
   type OAuthClientProvider,
@@ -11,6 +12,7 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+
 import {
   clearPendingOAuth,
   type HttpConnectorSpec,
@@ -34,6 +36,16 @@ function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
+function isAllowedCallbackUrl(expected: URL, callback: URL): boolean {
+  const localAllowed =
+    expected.protocol === "https:" ||
+    (expected.protocol === "http:" &&
+      (expected.hostname === "127.0.0.1" || expected.hostname === "localhost"));
+  return (
+    localAllowed && callback.origin === expected.origin && callback.pathname === expected.pathname
+  );
+}
+
 export function validateOAuthCallback(
   rawUrl: string,
   pending: PendingOAuth,
@@ -49,15 +61,7 @@ export function validateOAuthCallback(
     throw new Error("That is not a valid OAuth callback URL.");
   }
   const expected = new URL(pending.redirectUri);
-  const localAllowed =
-    expected.protocol === "https:" ||
-    (expected.protocol === "http:" &&
-      (expected.hostname === "127.0.0.1" || expected.hostname === "localhost"));
-  if (
-    !localAllowed ||
-    callback.origin !== expected.origin ||
-    callback.pathname !== expected.pathname
-  ) {
+  if (!isAllowedCallbackUrl(expected, callback)) {
     throw new Error("That callback URL does not match the active connector authorization.");
   }
   const returnedState = callback.searchParams.get("state");
@@ -120,13 +124,13 @@ export class VaultOAuthProvider implements OAuthClientProvider {
     const stored = await loadOAuthState(this.sharedDir, this.name);
     await saveOAuthState(this.sharedDir, this.name, {
       ...stored,
-      clientInfo: info as unknown as Record<string, unknown>,
+      clientInfo: info,
     });
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
     const stored = await loadOAuthState(this.sharedDir, this.name);
-    return stored.tokens as OAuthTokens | undefined;
+    return stored.tokens;
   }
 
   async saveTokens(tokens: OAuthTokens): Promise<void> {
@@ -198,7 +202,7 @@ export class VaultOAuthProvider implements OAuthClientProvider {
       case "discovery": {
         const { discoveryState: _, ...rest } = stored;
         await saveOAuthState(this.sharedDir, this.name, rest);
-        return;
+        break;
       }
     }
   }
@@ -260,6 +264,7 @@ export async function beginConnectorOAuth(
     if (REGISTRATION_ERROR_RE.test(message)) {
       throw new Error(
         `${name} does not support dynamic client registration. Connect it inside Fluso Cloud and access it through the "fluso" connector instead.`,
+        { cause: error },
       );
     }
     throw error;

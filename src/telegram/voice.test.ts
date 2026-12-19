@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { fileMethod } from "./delivery.ts";
 import {
   DEFAULT_ELEVENLABS_MODEL_ID,
@@ -124,6 +125,18 @@ describe("speed and ambient resolution", () => {
   });
 });
 
+const FAKE_OGG = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...Array.from({ length: 32 }, () => 1)]);
+
+function fetchUrl(input: string | URL | Request): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.toString() : input.url;
+}
+
+function parseJsonBody(body: RequestInit["body"]): Record<string, unknown> {
+  if (typeof body !== "string") throw new Error("Expected JSON string body");
+  return JSON.parse(body) as Record<string, unknown>;
+}
+
 describe("synthesizeSpeech", () => {
   test("calls ElevenLabs TTS with eleven_v4_turbo, opus_48000_64, speed 1.12, and parses character-cost", async () => {
     expect(DEFAULT_ELEVENLABS_MODEL_ID).toBe("eleven_v4_turbo");
@@ -131,11 +144,10 @@ describe("synthesizeSpeech", () => {
     expect(resolveElevenLabsModelId(undefined, "eleven_v4")).toBe("eleven_v4");
     expect(resolveElevenLabsModelId("eleven_v3", "eleven_v4")).toBe("eleven_v3");
     const calls: { url: string; init?: RequestInit }[] = [];
-    const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
     const mockFetch = ((input: string | URL | Request, init?: RequestInit) => {
-      calls.push({ url: String(input), init });
+      calls.push({ url: fetchUrl(input), init });
       return Promise.resolve(
-        new Response(fakeOgg, {
+        new Response(FAKE_OGG, {
           status: 200,
           headers: { "Content-Type": "audio/opus", "character-cost": "12" },
         }),
@@ -152,7 +164,7 @@ describe("synthesizeSpeech", () => {
     expect(calls[0]?.url).toBe(
       `https://api.elevenlabs.io/v1/text-to-speech/${DEFAULT_ELEVENLABS_VOICE_ID}?output_format=${ELEVENLABS_OUTPUT_FORMAT}`,
     );
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+    expect(parseJsonBody(calls[0]?.init?.body)).toEqual({
       text: "Ciao Lorenzo!",
       model_id: DEFAULT_ELEVENLABS_MODEL_ID,
       voice_settings: { speed: DEFAULT_ELEVENLABS_SPEED },
@@ -160,15 +172,14 @@ describe("synthesizeSpeech", () => {
     expect(result.speed).toBe(DEFAULT_ELEVENLABS_SPEED);
     expect(result.characters).toBe(13);
     expect(result.creditsUsed).toBe(12);
-    expect(result.audio.byteLength).toBe(fakeOgg.byteLength);
+    expect(result.audio.byteLength).toBe(FAKE_OGG.byteLength);
   });
 
   test("forwards pronunciation_dictionary_locators when configured", async () => {
     const bodies: unknown[] = [];
-    const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
     const mockFetch = ((_input: string | URL | Request, init?: RequestInit) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return Promise.resolve(new Response(fakeOgg, { status: 200 }));
+      bodies.push(parseJsonBody(init?.body));
+      return Promise.resolve(new Response(FAKE_OGG, { status: 200 }));
     }) as typeof fetch;
 
     await synthesizeSpeech("Hello", {
@@ -228,13 +239,12 @@ describe("synthesizeSpeech", () => {
     expect(parts.join(" ")).toBe(text);
 
     const bodies: Record<string, unknown>[] = [];
-    const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, ...new Array(32).fill(1)]);
     let n = 0;
     const mockFetch = ((_input: string | URL | Request, init?: RequestInit) => {
       n += 1;
-      bodies.push(JSON.parse(String(init?.body)));
+      bodies.push(parseJsonBody(init?.body));
       return Promise.resolve(
-        new Response(fakeOgg, {
+        new Response(FAKE_OGG, {
           status: 200,
           headers: { "character-cost": "10", "request-id": `req_${n}` },
         }),
@@ -262,9 +272,9 @@ describe("synthesizeSpeech", () => {
       pronunciationLocators: [],
       chunkChars: 8,
       fetchImpl: ((_u: string | URL | Request, init?: RequestInit) => {
-        v3Bodies.push(JSON.parse(String(init?.body)));
+        v3Bodies.push(parseJsonBody(init?.body));
         return Promise.resolve(
-          new Response(fakeOgg, { status: 200, headers: { "request-id": "req_v3" } }),
+          new Response(FAKE_OGG, { status: 200, headers: { "request-id": "req_v3" } }),
         );
       }) as typeof fetch,
     });
@@ -323,7 +333,7 @@ describe("ElevenLabs quota", () => {
   test("fetches subscription credits cleanly without leaking api key on error", async () => {
     const calls: { url: string; headers: RequestInit["headers"] }[] = [];
     const mockFetch = ((input: string | URL | Request, init?: RequestInit) => {
-      calls.push({ url: String(input), headers: init?.headers });
+      calls.push({ url: fetchUrl(input), headers: init?.headers });
       return Promise.resolve(
         Response.json({
           tier: "creator",

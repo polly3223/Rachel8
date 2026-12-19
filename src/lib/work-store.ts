@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+
 import { Cron } from "croner";
 import { z } from "zod";
+
 import { parseAgentTaskContext } from "./task-context.ts";
 import { assertWorkerCapacity, getWorker, reviewWorkerResult } from "./workers.ts";
 
@@ -214,7 +216,7 @@ export class WorkStore {
   }
   private enqueueDueTask(task: Task, now: number): void {
     try {
-      const parsed = taskData.parse({ type: task.type, data: JSON.parse(task.data) });
+      const parsed = taskData.parse({ type: task.type, data: JSON.parse(task.data) as unknown });
       const context =
         parsed.type === "agent" ? parseAgentTaskContext(parsed.data.context) : String(task.id);
       const next = task.cron ? nextCron(task.cron, task.timezone, now) : task.next_run;

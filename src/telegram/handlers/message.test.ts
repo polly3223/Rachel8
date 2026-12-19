@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+
 import { Context } from "grammy";
 import type { BotFullInfo, Message } from "grammy/types";
+
 import { getStore } from "../../ai/session-store.ts";
 import { bot } from "../bot.ts";
 import { telegram } from "../delivery.ts";
@@ -101,7 +103,7 @@ test("album intake is durable and deduplicated before any media processing", () 
   expect(runs).toHaveLength(1);
   const firstRun = runs[0];
   if (!firstRun) throw new Error("Expected album run");
-  expect(JSON.parse(firstRun.body).messages).toHaveLength(2);
+  expect((JSON.parse(firstRun.body) as { messages: unknown[] }).messages).toHaveLength(2);
   expect(firstRun.state).toBe("queued");
 });
 test("Telegram command intake completes even while work is recorded as running", async () => {
@@ -137,7 +139,7 @@ test("credential masking cannot corrupt a persisted JSON envelope", () => {
   acceptMessage(incoming);
   const run = getStore().recent(1)[0];
   if (!run) throw new Error("Expected persisted run");
-  expect(() => JSON.parse(run.body)).not.toThrow();
+  expect(() => JSON.parse(run.body) as unknown).not.toThrow();
   expect(run.body).not.toContain(secret);
 });
 test("status keeps older active work visible and splits a full queue into valid Telegram messages", async () => {

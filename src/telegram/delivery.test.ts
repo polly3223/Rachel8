@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+
 import { GrammyError } from "grammy";
 import type { Message } from "grammy/types";
+
 import { sendChunks, sendText, telegram } from "./delivery.ts";
 
 const sent = spyOn(telegram, "sendMessage");

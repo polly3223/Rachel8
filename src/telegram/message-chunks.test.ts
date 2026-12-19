@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { splitTelegramMessage } from "./message-chunks.ts";
 
 describe("splitTelegramMessage", () => {

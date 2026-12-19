@@ -4,8 +4,8 @@ import { getMcpHub, type McpHub } from "./mcp-hub.ts";
 import { beginConnectorOAuth, completeConnectorOAuth, OAUTH_PENDING_TTL_MS } from "./mcp-oauth.ts";
 import {
   BUILTIN_CONNECTORS,
-  type ConnectorSpec,
   clearPendingOAuth,
+  type ConnectorSpec,
   DEFAULT_FLUSO_BASE_URL,
   type HttpConnectorSpec,
   isAllowedConnectorUrl,
@@ -76,6 +76,23 @@ async function resolveOrRegisterSpec(
   );
 }
 
+async function connectFlusoConnector(
+  sharedDir: string,
+  hub: McpHub,
+  name: string,
+  token?: string,
+): Promise<string> {
+  if (name === "fluso") {
+    const existing = (await loadConnectors(sharedDir))["fluso"];
+    const baseUrl = existing?.type === "fluso" ? existing.baseUrl : DEFAULT_FLUSO_BASE_URL;
+    if (token) await saveFlusoCredentials(sharedDir, { baseUrl, token });
+    await upsertConnector(sharedDir, "fluso", { type: "fluso", baseUrl, enabled: true });
+  }
+  const { tools, apps } = await hub.probeConnector(name);
+  const appSummary = apps?.length ? ` Connected Fluso apps: ${apps.join(", ")}.` : "";
+  return `${name} is connected (${tools} tools) across Antigravity, Codex and Claude Code.${appSummary}`;
+}
+
 export async function startConnectorSession(
   raw?: string,
   sharedDir = env.SHARED_FOLDER_PATH,
@@ -86,22 +103,12 @@ export async function startConnectorSession(
     return `Usage: /connector_connect <name> [https://mcp-url | fluso-token]\nBuilt-in presets: ${Object.keys(BUILTIN_CONNECTORS).join(", ")}`;
   }
   if (parsed.name === "fluso") {
-    const existing = (await loadConnectors(sharedDir))["fluso"];
-    const baseUrl = existing?.type === "fluso" ? existing.baseUrl : DEFAULT_FLUSO_BASE_URL;
-    if (parsed.arg) {
-      await saveFlusoCredentials(sharedDir, { baseUrl, token: parsed.arg });
-    }
-    await upsertConnector(sharedDir, "fluso", { type: "fluso", baseUrl, enabled: true });
-    const { tools, apps } = await hub.probeConnector("fluso");
-    const appSummary = apps?.length ? ` Connected Fluso apps: ${apps.join(", ")}.` : "";
-    return `fluso is connected (${tools} tools) across Antigravity, Codex and Claude Code.${appSummary}`;
+    return connectFlusoConnector(sharedDir, hub, "fluso", parsed.arg);
   }
 
   const spec = await resolveOrRegisterSpec(sharedDir, parsed.name, parsed.arg);
   if (spec.type === "fluso") {
-    const { tools, apps } = await hub.probeConnector(parsed.name);
-    const appSummary = apps?.length ? ` Connected Fluso apps: ${apps.join(", ")}.` : "";
-    return `${parsed.name} is connected (${tools} tools) across Antigravity, Codex and Claude Code.${appSummary}`;
+    return connectFlusoConnector(sharedDir, hub, parsed.name);
   }
   if (spec.noAuth || (spec.headers && Object.keys(spec.headers).length > 0)) {
     await hub.invalidate(parsed.name);

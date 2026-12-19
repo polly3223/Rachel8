@@ -1,5 +1,7 @@
 import { join } from "node:path";
+
 import type { Api } from "grammy";
+
 import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
 import { logger } from "../lib/logger.ts";
@@ -49,7 +51,8 @@ export async function startMiniApp(api: Api): Promise<void> {
     );
 }
 
-export function shutdownMiniApp(): void {
-  handle?.close();
+export async function shutdownMiniApp(): Promise<void> {
+  const current = handle;
   handle = null;
+  await current?.close();
 }

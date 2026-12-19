@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { commandArg } from "./command.ts";
 
 describe("commandArg", () => {

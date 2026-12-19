@@ -8,6 +8,22 @@ export interface InitDataCheck {
   reason?: string;
 }
 
+function verifyInitDataSignature(params: URLSearchParams, hash: string, botToken: string): boolean {
+  const pairs: string[] = [];
+  for (const [key, value] of params.entries()) {
+    if (key === "hash") continue;
+    pairs.push(`${key}=${value}`);
+  }
+  pairs.sort();
+
+  const secretKey = createHmac("sha256", "WebAppData").update(botToken).digest();
+  const expectedHex = createHmac("sha256", secretKey).update(pairs.join("\n")).digest("hex");
+
+  const expected = Buffer.from(expectedHex, "hex");
+  const actual = Buffer.from(hash, "hex");
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
 export function verifyTelegramInitData(
   initData: string,
   botToken: string,
@@ -28,19 +44,7 @@ export function verifyTelegramInitData(
     return { ok: false, reason: "Session expired" };
   }
 
-  const pairs: string[] = [];
-  for (const [key, value] of params.entries()) {
-    if (key === "hash") continue;
-    pairs.push(`${key}=${value}`);
-  }
-  pairs.sort();
-
-  const secretKey = createHmac("sha256", "WebAppData").update(botToken).digest();
-  const expectedHex = createHmac("sha256", secretKey).update(pairs.join("\n")).digest("hex");
-
-  const expected = Buffer.from(expectedHex, "hex");
-  const actual = Buffer.from(hash, "hex");
-  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+  if (!verifyInitDataSignature(params, hash, botToken)) {
     return { ok: false, reason: "Signature mismatch" };
   }
 

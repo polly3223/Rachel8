@@ -1,4 +1,5 @@
 import { z } from "zod";
+
 import { env } from "../config/env.ts";
 import { persistArtifact, toolDefinitions } from "../lib/capabilities.ts";
 import { getReasoningEffort } from "../lib/reasoning-effort.ts";
@@ -207,7 +208,11 @@ export async function runCodex(options: TurnOptions, connection?: RpcClient): Pr
   let final = "";
   const artifacts: string[] = [];
   let sideEffects = Promise.resolve();
-  const { promise: done, resolve: complete, reject: fail } = Promise.withResolvers<void>();
+  const {
+    promise: done,
+    resolve: complete,
+    reject: fail,
+  }: PromiseWithResolvers<void> = Promise.withResolvers();
   done.catch(() => undefined);
 
   const enqueueSideEffect = (task: () => Promise<void>) => {

@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+
 import { getProviderAuthStatus } from "../ai/auth.ts";
 import { resolveCliPath } from "../ai/cli-path.ts";
 import { type AIProvider, formatProviderName, normalizeProvider } from "../ai/provider.ts";
@@ -212,13 +213,16 @@ export async function startLoginSession(providerArg?: string): Promise<string> {
   attachStream(activeSession, child.stdout);
   attachStream(activeSession, child.stderr);
 
-  child.on("error", async (error) => {
+  child.on("error", (error) => {
     logger.error("Login session process error", { error: errorMessage(error) });
     if (activeSession?.completed) return;
-    await notify(
-      `${formatProviderName(provider)} login failed to start.\n\n${errorMessage(error)}`,
-    );
-    finishSession();
+    notify(`${formatProviderName(provider)} login failed to start.\n\n${errorMessage(error)}`)
+      .catch((notifyError) => {
+        logger.error("Failed to report login session error", { error: errorMessage(notifyError) });
+      })
+      .finally(() => {
+        finishSession();
+      });
   });
 
   child.on("exit", (code, signal) => {

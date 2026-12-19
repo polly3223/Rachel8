@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+
 import { z } from "zod";
 
 export const envSchema = z.object({

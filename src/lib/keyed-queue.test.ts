@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
+
 import { KeyedQueue } from "./keyed-queue.ts";
 
 describe("KeyedQueue", () => {
   test("serializes work for the same key", async () => {
     const queue = new KeyedQueue<number>();
     const events: string[] = [];
-    const { promise: firstGate, resolve: releaseFirst } = Promise.withResolvers<void>();
+    const { promise: firstGate, resolve: releaseFirst }: PromiseWithResolvers<void> =
+      Promise.withResolvers();
 
     const first = queue.run(1, async () => {
       events.push("first-start");
@@ -36,7 +38,7 @@ describe("KeyedQueue", () => {
   test("runs different keys concurrently", async () => {
     const queue = new KeyedQueue<number>();
     const started: number[] = [];
-    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: gate, resolve: release }: PromiseWithResolvers<void> = Promise.withResolvers();
 
     const one = queue.run(1, async () => {
       started.push(1);

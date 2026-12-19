@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+
 import { WorkRunner } from "./tasks.ts";
 import { type Work, WorkStore } from "./work-store.ts";
 import {
@@ -133,7 +134,9 @@ test("completion is atomic, batched once and delivered through the original chie
       artifacts: ["/saved/file.txt"],
     });
   store.finish(firstRunId(a), "succeeded", { text: "duplicate" });
-  const reviews = store.recent().filter((r) => JSON.parse(r.body).workerReview);
+  const reviews = store
+    .recent()
+    .filter((r) => (JSON.parse(r.body) as { workerReview?: boolean }).workerReview);
   expect(reviews).toHaveLength(1);
   const review = must(reviews[0], "worker review");
   expect(review.key).toBe(chief.key);
@@ -164,7 +167,9 @@ test("a chief and its completion review cannot execute concurrently", () => {
   store.finish(firstRunId(worker), "succeeded", { text: "Done" });
   expect(store.claim("telegram")).toBeNull();
   store.finish(chief.id, "succeeded", { text: "Done" });
-  expect(JSON.parse(must(store.claim("telegram")).body).workerReview).toBe(true);
+  expect(
+    (JSON.parse(must(store.claim("telegram")).body) as { workerReview?: boolean }).workerReview,
+  ).toBe(true);
 });
 
 test("acknowledged steering is never executed as another turn or repeated", async () => {

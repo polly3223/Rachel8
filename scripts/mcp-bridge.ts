@@ -29,7 +29,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   return (await hubRequest(`${basePath}/call`, {
     name: params.name,
     arguments: params.arguments ?? {},
-  })) as { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+  })) as { content: { type: "text"; text: string }[]; isError?: boolean };
 });
 
 await server.connect(new StdioServerTransport());

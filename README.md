@@ -17,7 +17,7 @@ A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) 
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) 1.4.5+
+- [Bun](https://bun.sh) 1.5.0+
 - A Telegram bot token from [@BotFather](https://t.me/BotFather) (`/newbot`)
 - Your numeric Telegram user ID from [@userinfobot](https://t.me/userinfobot)
 - One logged-in provider CLI:
@@ -140,24 +140,25 @@ Rachel8/
 │       └── handlers/           # Intake persistence, media download, STT, commands
 ├── scripts/                    # CLI helpers (schedule, workers, effort, restart, MCP bridges)
 ├── skills/                     # Local extensible skills (docx, pdf, pptx, xlsx, browser, etc.)
-├── biome.json                  # Ultra-strict Biome formatting and lint configuration
-├── tsconfig.json               # Strict TypeScript 7 configuration
+├── bunfig.toml                 # Native Bun 1.5 formatter, strict type-aware linter, and test config
+├── tsconfig.json               # Strict TypeScript configuration checked by `bun check`
 ├── .env.example                # Minimal configuration template
 └── package.json
 ```
 
 ## Quality & Development
 
-Rachel8 enforces a single fast verification gate backed by **Biome** (sole formatter and linter, maximum strictness including `noExcessiveCognitiveComplexity <= 15`, `noNonNullAssertion`, `noExplicitAny`, `noVoid`, and type-aware promise/switch checks), **TypeScript 7** (`strict`, `erasableSyntaxOnly`, `noImplicitReturns`, `noUncheckedIndexedAccess`, `noPropertyAccessFromIndexSignature`, `verbatimModuleSyntax`), **Bun's test runner** (100% isolated on `:memory:` and temp directories), and **Bun's bundler**.
+Rachel8 enforces a single fast verification gate powered 100% by **native Bun 1.5 tooling** (zero external linter, formatter, or `tsc` devDependencies; only `@types/bun`): **`bun fmt`** (formatting and import sorting), **`bun lint --type-aware`** (maximum strictness including `complexity <= 15`, `no-non-null-assertion`, `no-explicit-any`, `no-void`, `preserve-caught-error`, and type-aware `no-floating-promises`, `no-misused-promises`, `switch-exhaustiveness-check`, and `no-unsafe-*` rules with `--max-warnings 0`), **`bun check`** (strict TypeScript with `strict`, `erasableSyntaxOnly`, `noImplicitReturns`, `noUncheckedIndexedAccess`, `noPropertyAccessFromIndexSignature`, `verbatimModuleSyntax`), **`bun test`** (100% isolated on `:memory:` and temp directories), and **`bun build`**.
 
 ```bash
 bun run dev          # Watch mode (bun --watch)
-bun run lint         # Strict Biome formatting, imports, and lint check
-bun run format       # Auto-format and organize imports with Biome
-bun run typecheck    # Strict TypeScript check (server + Mini App client)
+bun run format       # Auto-format and sort imports with native bun fmt
+bun run format:check # Verify formatting with native bun fmt --check
+bun run lint         # Strict type-aware lint check (--max-warnings 0) with native bun lint
+bun run typecheck    # Strict native typecheck (bun check, server + Mini App client)
 bun test             # Run isolated unit and integration tests
 bun run build        # Bundle single-file production entrypoint to dist/
-bun run check        # Full gate: lint + typecheck + test + build
+bun run check        # Full gate: format:check + lint + typecheck + test + build
 ```
 
 Operational CLIs:

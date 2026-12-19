@@ -1,2 +1,114 @@
 [test]
 preload = ["./scripts/test-env.ts"]
+
+[fmt]
+printWidth = 100
+tabWidth = 2
+useTabs = false
+semi = true
+singleQuote = false
+trailingComma = "all"
+endOfLine = "lf"
+sortImports = true
+ignorePatterns = ["dist/**", "node_modules/**", "skills/**", ".agents/**", "bun.lock"]
+
+[lint]
+typeAware = true
+ignorePatterns = ["dist/**", "node_modules/**", "skills/**", ".agents/**"]
+
+[lint.rules]
+# Complexity & control-flow simplicity
+"complexity" = ["error", 15]
+"default-case-last" = "error"
+"no-else-return" = "error"
+"no-extra-label" = "error"
+"no-lone-blocks" = "error"
+"no-negated-condition" = "error"
+"no-unneeded-ternary" = "error"
+"no-useless-concat" = "error"
+"no-useless-rename" = "error"
+"no-useless-return" = "error"
+"no-void" = "error"
+"unicorn/no-array-for-each" = "error"
+"unicorn/no-lonely-if" = "error"
+"unicorn/no-useless-undefined" = [
+  "error",
+  { checkArguments = false, checkArrowFunctionBody = false },
+]
+"unicorn/prefer-array-flat-map" = "error"
+"unicorn/prefer-date-now" = "error"
+"unicorn/prefer-node-protocol" = "error"
+"unicorn/prefer-number-properties" = "error"
+"unicorn/prefer-string-slice" = "error"
+"unicorn/throw-new-error" = "error"
+"unicorn/error-message" = "error"
+"unicorn/no-instanceof-array" = "error"
+
+# Correctness, safety & performance
+"array-callback-return" = "error"
+"eqeqeq" = "error"
+"guard-for-in" = "error"
+"no-case-declarations" = "error"
+"no-cond-assign" = "error"
+"no-constant-condition" = "error"
+"no-empty" = "error"
+"no-eval" = "error"
+"no-param-reassign" = "error"
+"no-promise-executor-return" = "error"
+"no-self-compare" = "error"
+"no-template-curly-in-string" = "error"
+"no-unassigned-vars" = "error"
+"no-undef-init" = "error"
+"no-unmodified-loop-condition" = "error"
+"no-unused-private-class-members" = "error"
+"no-useless-assignment" = "error"
+"no-useless-catch" = "error"
+"no-var" = "error"
+"one-var" = ["error", "never"]
+"operator-assignment" = "error"
+"oxc/missing-throw" = "error"
+"oxc/no-accumulating-spread" = "error"
+"prefer-arrow-callback" = "error"
+"prefer-const" = "error"
+"prefer-regex-literals" = "error"
+"prefer-template" = "error"
+"preserve-caught-error" = "error"
+"radix" = "error"
+"yoda" = "error"
+
+# Strict TypeScript & type-aware rules
+"@typescript-eslint/array-type" = "error"
+"@typescript-eslint/await-thenable" = "error"
+"@typescript-eslint/ban-ts-comment" = "error"
+"@typescript-eslint/consistent-type-exports" = "error"
+"@typescript-eslint/consistent-type-imports" = "error"
+"@typescript-eslint/default-param-last" = "error"
+"@typescript-eslint/no-array-constructor" = "error"
+"@typescript-eslint/no-base-to-string" = "error"
+"@typescript-eslint/no-dynamic-delete" = "error"
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/no-extraneous-class" = "error"
+"@typescript-eslint/no-floating-promises" = "error"
+"@typescript-eslint/no-invalid-void-type" = "error"
+"@typescript-eslint/no-misused-promises" = "error"
+"@typescript-eslint/no-non-null-assertion" = "error"
+"@typescript-eslint/no-redundant-type-constituents" = "error"
+"@typescript-eslint/no-shadow" = "error"
+"@typescript-eslint/no-this-alias" = "error"
+"@typescript-eslint/no-unnecessary-type-assertion" = "error"
+"@typescript-eslint/no-unnecessary-type-constraint" = "error"
+"@typescript-eslint/no-unsafe-argument" = "error"
+"@typescript-eslint/no-unsafe-assignment" = "error"
+"@typescript-eslint/no-unsafe-call" = "error"
+"@typescript-eslint/no-unsafe-member-access" = "error"
+"@typescript-eslint/no-unsafe-return" = "error"
+"@typescript-eslint/no-unused-vars" = "error"
+"@typescript-eslint/no-useless-constructor" = "error"
+"@typescript-eslint/only-throw-error" = "error"
+"@typescript-eslint/parameter-properties" = "error"
+"@typescript-eslint/prefer-as-const" = "error"
+"@typescript-eslint/prefer-for-of" = "error"
+"@typescript-eslint/prefer-optional-chain" = "error"
+"@typescript-eslint/prefer-promise-reject-errors" = "error"
+"@typescript-eslint/require-await" = "error"
+"@typescript-eslint/switch-exhaustiveness-check" = "error"

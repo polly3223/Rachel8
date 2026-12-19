@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+
 import { env } from "./config/env.ts";
 import { logger } from "./lib/logger.ts";
 import { setLoginNotifier, shutdownLoginSession } from "./lib/login-session.ts";
@@ -28,8 +29,7 @@ async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
   shutdownLoginSession();
-  shutdownMiniApp();
-  await Promise.allSettled([shutdownRuntime(), shutdownMcpHub(), bot.stop()]);
+  await Promise.allSettled([shutdownMiniApp(), shutdownRuntime(), shutdownMcpHub(), bot.stop()]);
   process.exit(0);
 }
 const handleSignal = () => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+
 import {
   ANTIGRAVITY_QUOTA_TTL_MS,
   fetchAntigravityQuota,
@@ -236,27 +237,30 @@ describe("fetchAntigravityQuota & getCachedAntigravityQuota", () => {
       now: () => clock,
     };
 
+    const remaining = (q: Awaited<ReturnType<typeof getCachedAntigravityQuota>>) =>
+      q?.groups[0]?.buckets[0]?.remainingPercent;
+
     // Concurrent calls share one in-flight execution
     const [a, b] = await Promise.all([
       getCachedAntigravityQuota(opts),
       getCachedAntigravityQuota(opts),
     ]);
     expect(runs).toBe(1);
-    expect(a?.groups[0]?.buckets[0]?.remainingPercent).toBe(85);
-    expect(b?.groups[0]?.buckets[0]?.remainingPercent).toBe(85);
+    expect(remaining(a)).toBe(85);
+    expect(remaining(b)).toBe(85);
 
     // Within 60s TTL -> cache hit, no extra runner calls
     clock += ANTIGRAVITY_QUOTA_TTL_MS - 1_000;
     const hit = await getCachedAntigravityQuota(opts);
     expect(runs).toBe(1);
-    expect(hit?.groups[0]?.buckets[0]?.remainingPercent).toBe(85);
+    expect(remaining(hit)).toBe(85);
 
     // After TTL expiry + CLI failure -> returns stale cached value gracefully
     clock += 2_000;
     shouldFail = true;
     const stale = await getCachedAntigravityQuota(opts);
     expect(runs).toBe(2);
-    expect(stale?.groups[0]?.buckets[0]?.remainingPercent).toBe(85);
+    expect(remaining(stale)).toBe(85);
 
     // After failure backoff expires + recovery -> refreshes fresh value
     clock += 31_000;
@@ -264,6 +268,6 @@ describe("fetchAntigravityQuota & getCachedAntigravityQuota", () => {
     fraction = 0.64;
     const refreshed = await getCachedAntigravityQuota(opts);
     expect(runs).toBe(3);
-    expect(refreshed?.groups[0]?.buckets[0]?.remainingPercent).toBe(64);
+    expect(remaining(refreshed)).toBe(64);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { cleanTerminalOutput, outputTail } from "./terminal-output.ts";
 
 describe("terminal output helpers", () => {

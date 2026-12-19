@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import { saveFlusoCredentials, upsertConnector } from "../lib/mcp-store.ts";
 import { setReasoningEffort } from "../lib/reasoning-effort.ts";
@@ -30,7 +31,7 @@ function parseHubSseBlock(block: string): HubSnapshot | null {
 
 function createSseClient(res: Response, abort: AbortController) {
   if (!res.body) throw new Error("Missing SSE response body");
-  const reader = res.body.getReader();
+  const reader = res.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -88,7 +89,7 @@ const handles: MiniAppServerHandle[] = [];
 const stores: WorkStore[] = [];
 
 afterEach(async () => {
-  while (handles.length) handles.pop()?.close();
+  while (handles.length) await handles.pop()?.close();
   while (stores.length) stores.pop()?.db.close();
   while (cleanupPaths.length) {
     const dir = cleanupPaths.pop();
@@ -491,21 +492,20 @@ describe("createMiniAppServer", () => {
     expect(rawHubText).not.toContain(TEST_BOT_TOKEN);
 
     const snapshot = JSON.parse(rawHubText) as HubSnapshot;
+    const firstGroup = snapshot.status.antigravityQuota?.groups[0];
     expect(snapshot.todos.openCount).toBe(1);
     expect(snapshot.canvas).toBeNull();
     expect(snapshot.status.effort).toBe("xhigh");
     expect(snapshot.status.provider).toBe("antigravity");
-    expect(snapshot.status.antigravityQuota?.groups[0]?.name).toBe("Gemini Models");
-    expect(snapshot.status.antigravityQuota?.groups[0]?.buckets[1]?.remainingPercent).toBe(84.9);
+    expect(firstGroup?.name).toBe("Gemini Models");
+    expect(firstGroup?.buckets[1]?.remainingPercent).toBe(84.9);
     expect(snapshot.status.voice.provider).toBe("elevenlabs");
     expect(snapshot.status.voice.model).toBe("eleven_v4_turbo");
-    expect(snapshot.status.voice.quota?.used).toBe(42_000);
-    expect(snapshot.status.voice.quota?.remaining).toBe(158_000);
+    expect(snapshot.status.voice.quota).toMatchObject({ used: 42_000, remaining: 158_000 });
     expect(snapshot.status.tasks.map((task) => task.name)).toEqual(["morning-check"]);
     expect(snapshot.status.workers.map((worker) => worker.name)).toEqual(["live-worker"]);
     const flusoConnector = snapshot.status.connectors.find((item) => item.name === "fluso");
-    expect(flusoConnector?.state).toBe("connected");
-    expect(flusoConnector?.detail).toBe("Active token");
+    expect(flusoConnector).toMatchObject({ state: "connected", detail: "Active token" });
 
     const emptyCanvasRes = await fetch(`${base}/api/canvas`, { headers: validHeader });
     expect(emptyCanvasRes.status).toBe(200);
@@ -537,8 +537,7 @@ describe("createMiniAppServer", () => {
 
     mockVoiceUsed = 55_000;
     const thirdEvent = await sseClient.nextEvent();
-    expect(thirdEvent.status.voice.quota?.used).toBe(55_000);
-    expect(thirdEvent.status.voice.quota?.remaining).toBe(145_000);
+    expect(thirdEvent.status.voice.quota).toMatchObject({ used: 55_000, remaining: 145_000 });
 
     mockAgy5hRemaining = 61.2;
     const fourthEvent = await sseClient.nextEvent();

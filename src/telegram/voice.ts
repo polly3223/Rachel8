@@ -1,6 +1,8 @@
 import { mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
+
 import { z } from "zod";
+
 import { env } from "../config/env.ts";
 import { sendArtifact } from "./delivery.ts";
 
@@ -177,6 +179,17 @@ export interface CachedQuotaOptions extends FetchQuotaOptions {
   ttlMs?: number;
 }
 
+async function resolveOptionalElevenLabsKey(
+  options: CachedQuotaOptions,
+  sharedDir: string,
+): Promise<string | null> {
+  try {
+    return options.apiKey?.trim() || (await loadElevenLabsKey(sharedDir, options.envKey));
+  } catch {
+    return null;
+  }
+}
+
 export async function getCachedElevenLabsQuota(
   options: CachedQuotaOptions = {},
 ): Promise<ElevenLabsQuota | null> {
@@ -186,14 +199,10 @@ export async function getCachedElevenLabsQuota(
   const current = now();
   const cached = quotaCache.get(sharedDir);
   if (cached && current < cached.expiresAt) return cached.value;
-  if (cached && cached.inflight !== null) return cached.inflight;
+  if (cached?.inflight) return cached.inflight;
 
-  let apiKey: string;
-  try {
-    apiKey = options.apiKey?.trim() || (await loadElevenLabsKey(sharedDir, options.envKey));
-  } catch {
-    return null;
-  }
+  const apiKey = await resolveOptionalElevenLabsKey(options, sharedDir);
+  if (!apiKey) return null;
 
   const inflight = fetchElevenLabsQuota({ ...options, apiKey, sharedDir, now })
     .then((quota) => {
@@ -376,10 +385,7 @@ function buildSpeechPayload(
   return payload;
 }
 
-export async function synthesizeSpeech(
-  rawText: string,
-  options: SynthesizeOptions = {},
-): Promise<SynthesizedSpeech> {
+async function resolveSpeechRequest(rawText: string, options: SynthesizeOptions) {
   const text = validateSpeechText(rawText);
   const apiKey = options.apiKey?.trim() || (await loadElevenLabsKey(options.sharedDir));
   const voiceId =
@@ -390,8 +396,19 @@ export async function synthesizeSpeech(
   const speed = resolveSpeed(options.speed);
   const locators =
     options.pronunciationLocators ?? (await loadPronunciationLocators(options.sharedDir));
-  const fetcher = options.fetchImpl ?? fetch;
   const payload = buildSpeechPayload(text, modelId, speed, locators, options.previousRequestIds);
+  return { text, apiKey, voiceId, modelId, speed, payload };
+}
+
+export async function synthesizeSpeech(
+  rawText: string,
+  options: SynthesizeOptions = {},
+): Promise<SynthesizedSpeech> {
+  const { text, apiKey, voiceId, modelId, speed, payload } = await resolveSpeechRequest(
+    rawText,
+    options,
+  );
+  const fetcher = options.fetchImpl ?? fetch;
 
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${ELEVENLABS_OUTPUT_FORMAT}`;
   const response = await fetcher(url, {

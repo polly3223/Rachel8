@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
 import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
 import { logger } from "./logger.ts";
@@ -356,8 +357,11 @@ async function applyMemoryIndexSync(db: Database, sharedDir: string): Promise<Me
   for (const file of diskFiles) {
     seenPaths.add(file.path);
     const existing = existingByPath.get(file.path);
+    if (!existing) {
+      toUpsert.push(file);
+      continue;
+    }
     if (
-      !existing ||
       existing.mtime_ms !== file.mtimeMs ||
       existing.size !== file.size ||
       existing.source !== file.source ||
@@ -700,7 +704,7 @@ function recentBackgroundReports(key: string) {
   const reports: { run: number; context: string; status: string; report: string }[] = [];
   for (const r of getStore().recent(12)) {
     if (r.kind !== "task" || r.worker_id || !r.result) continue;
-    const report = (JSON.parse(r.result).text as string | undefined)?.trim().slice(0, 3500) ?? "";
+    const report = (JSON.parse(r.result) as { text?: string }).text?.trim().slice(0, 3500) ?? "";
     if (!report || NO_RESPONSE_REPORT_RE.test(report)) continue;
     reports.push({ run: r.id, context: r.key, status: r.state, report });
     if (reports.length >= 3) break;

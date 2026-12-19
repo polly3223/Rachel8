@@ -2,11 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
 import {
   cancelConnectorSession,
   getConnectorStatusMessage,
@@ -86,11 +88,12 @@ async function handleMockMcpRequest(req: Request, expectedToken: string, origin:
       ],
     }),
   );
-  mcp.setRequestHandler(CallToolRequestSchema, ({ params }) =>
-    Promise.resolve({
-      content: [{ type: "text", text: `echo:${String(params.arguments?.["msg"] ?? "")}` }],
-    }),
-  );
+  mcp.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+    const msg = typeof params.arguments?.["msg"] === "string" ? params.arguments["msg"] : "";
+    return Promise.resolve({
+      content: [{ type: "text", text: `echo:${msg}` }],
+    });
+  });
   await mcp.connect(transport);
   return transport.handleRequest(req);
 }
@@ -399,9 +402,14 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
         "demo is connected (1 tools)",
       );
       expect(await getConnectorStatusMessage("demo", dir)).toContain("OAuth connected");
-      expect(await hub.capabilities()).toEqual([
-        expect.objectContaining({ name: "demo", type: "http", status: "connected", tools: 1 }),
-      ]);
+      const demoCaps = await hub.capabilities();
+      expect(demoCaps).toHaveLength(1);
+      expect(demoCaps[0]).toMatchObject({
+        name: "demo",
+        type: "http",
+        status: "connected",
+        tools: 1,
+      });
 
       const mounted = await hub.getProviderMcpServers();
       expect(mounted).toHaveLength(1);
@@ -467,15 +475,14 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
       expect(await getConnectorStatusMessage("fluso", dir)).toContain("developer token saved");
 
       const caps = await hub.capabilities();
-      expect(caps).toEqual([
-        expect.objectContaining({
-          name: "fluso",
-          type: "fluso",
-          status: "connected",
-          tools: 5,
-          apps: ["Gmail", "Slack"],
-        }),
-      ]);
+      expect(caps).toHaveLength(1);
+      expect(caps[0]).toMatchObject({
+        name: "fluso",
+        type: "fluso",
+        status: "connected",
+        tools: 5,
+        apps: ["Gmail", "Slack"],
+      });
 
       const mounted = await hub.getProviderMcpServers();
       expect(mounted.map((s) => s.name)).toEqual(["fluso"]);

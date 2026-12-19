@@ -1,10 +1,12 @@
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
+
 import { env } from "../config/env.ts";
 import { errorMessage } from "./errors.ts";
 import { KeyedQueue } from "./keyed-queue.ts";
@@ -157,7 +159,7 @@ export class McpHub {
       const spec = await this.getHttpSpec(name);
       const fingerprint = JSON.stringify(spec);
       const cached = this.clients.get(name);
-      if (cached && cached.fingerprint === fingerprint) return cached.client;
+      if (cached?.fingerprint === fingerprint) return cached.client;
       if (cached) await this.closeClient(name);
 
       const useOAuth = !(spec.noAuth || (spec.headers && Object.keys(spec.headers).length > 0));

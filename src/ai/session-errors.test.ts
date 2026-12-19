@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { isCodexThreadUnavailableError, isContextOverflowError } from "./session-errors.ts";
 
 describe("isCodexThreadUnavailableError", () => {

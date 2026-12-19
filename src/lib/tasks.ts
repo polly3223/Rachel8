@@ -6,8 +6,8 @@ import { redactSecrets } from "./memory.ts";
 import {
   type Output,
   type Task,
-  type TaskType,
   taskData,
+  type TaskType,
   type Work,
   type WorkStore,
 } from "./work-store.ts";
@@ -111,7 +111,7 @@ export class WorkRunner {
     if (!run.result) return;
     const output = JSON.parse(run.result) as Output;
     const items: Delivery[] = run.delivery
-      ? JSON.parse(run.delivery)
+      ? (JSON.parse(run.delivery) as Delivery[])
       : [
           ...(shouldSend(output.text)
             ? splitTelegramMessage(output.text).map((text) => ({ chat, text }))
@@ -194,7 +194,7 @@ export class WorkRunner {
 }
 
 export async function executeShellTask(task: Task, signal: AbortSignal): Promise<Output | null> {
-  const parsed = taskData.parse({ type: task.type, data: JSON.parse(task.data) });
+  const parsed = taskData.parse({ type: task.type, data: JSON.parse(task.data) as unknown });
   if (parsed.type === "agent") return null;
   if (parsed.type === "reminder") return { text: parsed.data.message };
   const commands =

@@ -321,11 +321,12 @@ function selectTab(nextId: TabId, options: { focus?: boolean; haptic?: boolean }
 
   const activeEntry = tabs.find((entry) => entry.id === nextId);
   if (activeEntry) {
-    (activeEntry.button.scrollIntoView as (opts: Record<string, string>) => void)({
+    const scrollOptions: ScrollIntoViewOptions & { container: "nearest" } = {
       block: "nearest",
       inline: "nearest",
       container: "nearest",
-    });
+    };
+    activeEntry.button.scrollIntoView(scrollOptions);
     if (options.focus) activeEntry.button.focus();
   }
   if (changed && options.haptic) {
@@ -552,7 +553,7 @@ function connectorBadge(state: ConnectorSummary["state"]): { label: string; tone
       return { label: "Pending", tone: "warn" };
     case "disabled":
       return { label: "Disabled", tone: "" };
-    default:
+    case "setup":
       return { label: "Setup", tone: "" };
   }
 }
@@ -714,7 +715,7 @@ function renderEmptyListState(list: HTMLUListElement, emptyText: string | undefi
     return;
   }
   const currentEmpty = list.querySelector<HTMLLIElement>(":scope > li[data-empty='1']");
-  if (!currentEmpty || currentEmpty.textContent !== emptyText || list.children.length !== 1) {
+  if (currentEmpty?.textContent !== emptyText || list.children.length !== 1) {
     list.replaceChildren(createEmptyRow(emptyText));
   }
 }

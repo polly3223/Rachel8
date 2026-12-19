@@ -1,6 +1,7 @@
 import { existsSync, type FSWatcher, mkdirSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+
 import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import type { AIProvider } from "../ai/provider.ts";
 import { logger } from "../lib/logger.ts";
@@ -57,7 +58,7 @@ export interface MiniAppServerOptions {
 
 export interface MiniAppServerHandle {
   port: number;
-  close(): void;
+  close(): Promise<void>;
 }
 
 interface StaticBundle {
@@ -396,7 +397,7 @@ export async function createMiniAppServer(
 
   return {
     port: server.port ?? options.port,
-    close() {
+    async close() {
       if (closed) return;
       closed = true;
       stopLiveLoop();
@@ -408,7 +409,7 @@ export async function createMiniAppServer(
         }
       }
       clients.clear();
-      server.stop(true);
+      await server.stop(true);
     },
   };
 }

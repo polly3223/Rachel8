@@ -1,4 +1,5 @@
 import { z } from "zod";
+
 import {
   DEFAULT_FLUSO_BASE_URL,
   type FlusoConnectorSpec,
@@ -139,12 +140,17 @@ export async function probeFlusoConnector(
     flusoFetch<{ user?: { email?: string }; access?: string }>(auth, "/auth/me"),
     flusoFetch<{ data?: Record<string, unknown>[] }>(auth, "/mcp-oauth/connections"),
   ]);
-  const apps: FlusoConnectionSummary[] = (conns.data ?? []).map((item) => ({
-    server_id: String(item["server_id"] ?? ""),
-    display_name: String(item["display_name"] ?? item["server_id"] ?? ""),
-    status: String(item["status"] ?? "unknown"),
-    ...(typeof item["tool_count"] === "number" ? { tool_count: item["tool_count"] } : {}),
-  }));
+  const apps: FlusoConnectionSummary[] = (conns.data ?? []).map((item) => {
+    const serverId = typeof item["server_id"] === "string" ? item["server_id"] : "";
+    const displayName = typeof item["display_name"] === "string" ? item["display_name"] : serverId;
+    const status = typeof item["status"] === "string" ? item["status"] : "unknown";
+    return {
+      server_id: serverId,
+      display_name: displayName,
+      status,
+      ...(typeof item["tool_count"] === "number" ? { tool_count: item["tool_count"] } : {}),
+    };
+  });
   return {
     email: me.user?.email ?? "unknown",
     access: me.access ?? "unknown",
@@ -210,8 +216,9 @@ function collectAssistantItems(
     if (item["type"] !== "message" || item["role"] !== "assistant") continue;
     const text = typeof item["text"] === "string" ? item["text"].trim() : "";
     if (text) messages.push(text);
-    if (Array.isArray(item["attachments"]) && item["attachments"].length) {
-      attachments.push(...item["attachments"]);
+    const itemAttachments: unknown = item["attachments"];
+    if (Array.isArray(itemAttachments) && itemAttachments.length) {
+      attachments.push(...(itemAttachments as unknown[]));
     }
   }
 }
