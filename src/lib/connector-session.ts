@@ -90,7 +90,7 @@ async function connectFlusoConnector(
   }
   const { tools, apps } = await hub.probeConnector(name);
   const appSummary = apps?.length ? ` Connected Fluso apps: ${apps.join(", ")}.` : "";
-  return `${name} is connected (${tools} tools) across Antigravity, Codex and Claude Code.${appSummary}`;
+  return `${name} is connected (${tools} tools).${appSummary}`;
 }
 
 export async function startConnectorSession(
@@ -113,16 +113,16 @@ export async function startConnectorSession(
   if (spec.noAuth || (spec.headers && Object.keys(spec.headers).length > 0)) {
     await hub.invalidate(parsed.name);
     const { tools } = await hub.probeConnector(parsed.name);
-    return `${parsed.name} is connected (${tools} tools) across Antigravity, Codex and Claude Code.`;
+    return `${parsed.name} is connected (${tools} tools).`;
   }
   await hub.invalidate(parsed.name);
   const flow = await beginConnectorOAuth(sharedDir, parsed.name, spec);
   if (flow.status === "authorized") {
     const { tools } = await hub.probeConnector(parsed.name);
-    return `${parsed.name} is already authorized and connected (${tools} tools) across Antigravity, Codex and Claude Code.`;
+    return `${parsed.name} is already authorized and connected (${tools} tools).`;
   }
   return [
-    `${parsed.name} authorization is ready (provider-agnostic; works on Antigravity, Codex and Claude Code).`,
+    `${parsed.name} authorization is ready.`,
     flow.authorizationUrl,
     `After approving, your browser will redirect to ${flow.redirectUri} (which may fail to load — that is expected). Copy the complete URL from the address bar and send:`,
     "/connector_callback <complete URL>",
@@ -205,7 +205,7 @@ export async function submitConnectorCallback(
   await hub.invalidate(match.name);
   try {
     const { tools } = await hub.probeConnector(match.name);
-    return `${match.name} is connected (${tools} tools) and available across Antigravity, Codex and Claude Code.`;
+    return `${match.name} is connected (${tools} tools).`;
   } catch (error) {
     return `${match.name} OAuth tokens saved, but live tool check failed: ${errorMessage(error)}`;
   }

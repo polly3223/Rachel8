@@ -1,31 +1,24 @@
 import { describe, expect, test } from "bun:test";
 
-import { formatProviderName, normalizeProvider } from "../ai/provider.ts";
+import {
+  cancelLoginSession,
+  extractAntigravityLoginUrl,
+  submitLoginCode,
+} from "./login-session.ts";
 
-describe("normalizeProvider", () => {
-  test("normalizes claude alias", () => {
-    expect(normalizeProvider("claude")).toBe("claudecode");
+describe("Antigravity login session helpers", () => {
+  test("extracts Google OAuth URL only once the authorization code prompt arrives", () => {
+    const partial = "Open https://accounts.google.com/o/oauth2/v2/auth?client_id=123&scope=abc";
+    expect(extractAntigravityLoginUrl(partial)).toBeUndefined();
+
+    const ready = `${partial}\nThen paste the authorization code below:`;
+    expect(extractAntigravityLoginUrl(ready)).toBe(
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=123&scope=abc",
+    );
   });
 
-  test("accepts claudecode", () => {
-    expect(normalizeProvider("claudecode")).toBe("claudecode");
-  });
-
-  test("accepts codex", () => {
-    expect(normalizeProvider("codex")).toBe("codex");
-  });
-
-  test("rejects unknown provider", () => {
-    expect(normalizeProvider("gemini")).toBeNull();
-  });
-});
-
-describe("formatProviderName", () => {
-  test("formats claudecode", () => {
-    expect(formatProviderName("claudecode")).toBe("Claude Code");
-  });
-
-  test("formats codex", () => {
-    expect(formatProviderName("codex")).toBe("Codex");
+  test("returns idle messages when no login session is active", async () => {
+    expect(await submitLoginCode("abc")).toBe("No login is in progress.");
+    expect(await cancelLoginSession()).toBe("No login is in progress.");
   });
 });

@@ -411,7 +411,7 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
         tools: 1,
       });
 
-      const mounted = await hub.getProviderMcpServers();
+      const mounted = await hub.getMcpServers();
       expect(mounted).toHaveLength(1);
       const firstMounted = mounted[0];
       if (!firstMounted) throw new Error("Expected mounted MCP server");
@@ -484,7 +484,7 @@ describe("end-to-end direct DCR OAuth, Fluso connector, McpHub, and stdio bridge
         apps: ["Gmail", "Slack"],
       });
 
-      const mounted = await hub.getProviderMcpServers();
+      const mounted = await hub.getMcpServers();
       expect(mounted.map((s) => s.name)).toEqual(["fluso"]);
       const flusoServer = mounted[0];
       if (!flusoServer) throw new Error("Expected mounted Fluso server");

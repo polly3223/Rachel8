@@ -16,31 +16,31 @@ afterEach(async () => {
 });
 
 describe("reasoning effort", () => {
-  test("normalizes supported values", () => {
+  test("normalizes supported Neon values and rejects unsupported levels", () => {
+    expect(parseReasoningEffort("low")).toBe("low");
+    expect(parseReasoningEffort("medium")).toBe("medium");
     expect(parseReasoningEffort("HIGH")).toBe("high");
     expect(parseReasoningEffort("extra high")).toBe("xhigh");
-    expect(parseReasoningEffort("max")).toBe("max");
-    expect(parseReasoningEffort("ultra")).toBe("ultra");
+    expect(parseReasoningEffort("extra-high")).toBe("xhigh");
+    expect(parseReasoningEffort("max")).toBeNull();
+    expect(parseReasoningEffort("ultra")).toBeNull();
     expect(parseReasoningEffort("minimal")).toBeNull();
   });
 
-  test("defaults to medium and persists changes", async () => {
+  test("defaults to xhigh, honors fallback when unset, and persists to antigravity-settings.json", async () => {
     const directory = await mkdtemp(join(tmpdir(), "rachel-effort-"));
     temporaryDirectories.push(directory);
 
-    expect(await getReasoningEffort(directory)).toBe("medium");
+    expect(await getReasoningEffort(directory)).toBe("xhigh");
+    expect(await getReasoningEffort(directory, "medium")).toBe("medium");
+
     await setReasoningEffort(directory, "high");
     expect(await getReasoningEffort(directory)).toBe("high");
-  });
-});
+    expect(await getReasoningEffort(directory, "low")).toBe("high");
 
-test("Antigravity effort stays independent of the Codex preference across switches", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "rachel-provider-effort-"));
-  temporaryDirectories.push(dir);
-  await setReasoningEffort(dir, "ultra");
-  expect(await getReasoningEffort(dir, "xhigh", "antigravity")).toBe("xhigh");
-  await setReasoningEffort(dir, "medium", "antigravity");
-  await expect(setReasoningEffort(dir, "max", "antigravity")).rejects.toThrow("Neon");
-  expect(await getReasoningEffort(dir)).toBe("ultra");
-  expect(await getReasoningEffort(dir, "xhigh", "antigravity")).toBe("medium");
+    const saved = (await Bun.file(
+      join(directory, "rachel-memory", "antigravity-settings.json"),
+    ).json()) as { reasoningEffort?: string };
+    expect(saved.reasoningEffort).toBe("high");
+  });
 });

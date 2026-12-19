@@ -8,7 +8,7 @@ interface Packet {
   error?: { message: string; code?: number };
 }
 
-/** Minimal JSONL RPC transport; protocol-specific behavior lives in the provider. */
+/** Minimal JSON-RPC 2.0 over JSONL stdio transport. */
 export class RpcClient {
   private sequence = 0;
   private pending = new Map<
@@ -28,7 +28,11 @@ export class RpcClient {
   onEvent: (method: string, params: unknown) => void = () => undefined;
   onRequest: (method: string, params: unknown) => Promise<unknown> = (method) =>
     Promise.reject(new Error(`Unsupported server request: ${method}`));
-  constructor(send: (packet: Packet) => void, stop: () => void = () => undefined, name = "Codex") {
+  constructor(
+    send: (packet: Packet) => void,
+    stop: () => void = () => undefined,
+    name = "Antigravity",
+  ) {
     this.send = send;
     this.stop = stop;
     this.name = name;
@@ -102,16 +106,13 @@ export function connectStdio(
     stdio: ["pipe", "pipe", "pipe"],
   });
   const client = new RpcClient(
-    (packet) =>
-      child.stdin.write(
-        `${JSON.stringify(name === "Codex" ? packet : { jsonrpc: "2.0", ...packet })}\n`,
-      ),
+    (packet) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...packet })}\n`),
     () => child.kill("SIGTERM"),
     name,
   );
   const abort = () => client.close(new DOMException("Stopped", "AbortError"));
   signal?.addEventListener("abort", abort, { once: true });
-  // Do not log raw provider stderr: tool arguments and authentication details can appear there.
+  // Do not log raw stderr: tool arguments and authentication details can appear there.
   child.stderr.resume();
   // JSONL is delimited by LF. Bun's readline also splits U+2028/U+2029 inside JSON strings.
   child.stdout.setEncoding("utf8");
@@ -143,24 +144,4 @@ export function connectStdio(
     client.close(new Error(`${name} exited (${code})`));
   });
   return client;
-}
-
-export async function connectCodex(cli: string, signal?: AbortSignal): Promise<RpcClient> {
-  const client = connectStdio(
-    "Codex",
-    process.execPath,
-    [cli, "app-server", "--listen", "stdio://"],
-    signal,
-  );
-  try {
-    await client.call("initialize", {
-      clientInfo: { name: "rachel8", version: "1.0.0" },
-      capabilities: { experimentalApi: true },
-    });
-    client.send({ method: "initialized", params: {} });
-    return client;
-  } catch (error) {
-    client.close();
-    throw error;
-  }
 }

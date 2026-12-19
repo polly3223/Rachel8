@@ -379,8 +379,7 @@ function showBanner(message: string | null): void {
 const INLINE_MD_TOKEN_RE = /(\*\*[\s\S]+?\*\*|`[^`]+`|\*[^*\n]+\*)/g;
 const LINE_SPLIT_RE = /\r?\n/;
 const TRAILING_DOT_ZERO_RE = /\.0$/;
-const CLAUDE_OR_GPT_MODEL_RE = /claude|gpt|codex/i;
-const CLAUDE_OR_GPT_GROUP_RE = /claude|gpt/i;
+const THIRD_PARTY_MODEL_RE = /claude|gpt/i;
 const GEMINI_GROUP_RE = /gemini/i;
 
 function appendInlineMarkdown(parent: Node, text: string): void {
@@ -1281,22 +1280,15 @@ function selectActiveQuotaGroup(
   model: string,
 ): AntigravityQuotaGroupSummary | null {
   if (groups.length === 0) return null;
-  const matcher = CLAUDE_OR_GPT_MODEL_RE.test(model) ? CLAUDE_OR_GPT_GROUP_RE : GEMINI_GROUP_RE;
+  const matcher = THIRD_PARTY_MODEL_RE.test(model) ? THIRD_PARTY_MODEL_RE : GEMINI_GROUP_RE;
   return groups.find((group) => matcher.test(group.name)) ?? groups[0] ?? null;
 }
 
 function renderEngineQuotaSection(
-  provider: string,
   model: string,
   quota: AntigravityQuotaStatus | null,
   isLiveUpdate: boolean,
 ): boolean {
-  if (provider !== "antigravity") {
-    engineQuota.hidden = true;
-    lastAntigravityKey = "";
-    return false;
-  }
-
   engineQuota.hidden = false;
   const activeGroup = selectActiveQuotaGroup(quota?.groups ?? [], model);
   const key = JSON.stringify(activeGroup);
@@ -1518,9 +1510,7 @@ async function renderStatus(snapshot: HubSnapshot, isLiveUpdate: boolean): Promi
     { key: "model", label: "Model", value: modelLabel },
   ];
   if (syncMetaGrid(engineGrid, cells, lastEngineValues, isLiveUpdate)) anyChanged = true;
-  if (
-    renderEngineQuotaSection(status.provider, status.model, status.antigravityQuota, isLiveUpdate)
-  ) {
+  if (renderEngineQuotaSection(status.model, status.antigravityQuota, isLiveUpdate)) {
     anyChanged = true;
   }
   if (renderVoiceSection(status.voice, isLiveUpdate)) anyChanged = true;

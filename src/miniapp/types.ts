@@ -98,7 +98,7 @@ export interface CanvasPayload {
 }
 
 export interface HubStatus {
-  provider: string;
+  provider: "antigravity";
   model: string;
   effort: string;
   antigravityQuota: AntigravityQuotaStatus | null;

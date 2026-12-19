@@ -138,7 +138,7 @@ export async function fetchAntigravityQuota(
 
   let cliPath: string;
   try {
-    cliPath = options.cliPath?.trim() || (await resolveCliPath("antigravity"));
+    cliPath = options.cliPath?.trim() || (await resolveCliPath());
   } catch {
     return null;
   }

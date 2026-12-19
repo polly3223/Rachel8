@@ -751,12 +751,3 @@ export async function buildTurnContext(
     .filter(Boolean)
     .join("\n\n");
 }
-export async function buildSystemPromptWithMemory(
-  prompt: string,
-  key = "legacy",
-  query = "",
-): Promise<string> {
-  return [await buildStaticSystemPrompt(prompt), await buildTurnContext(key, query)]
-    .filter(Boolean)
-    .join("\n\n");
-}

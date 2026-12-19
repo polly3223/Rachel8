@@ -9,7 +9,6 @@ import { env } from "../config/env.ts";
 import {
   buildCoreMemoryUpdateBlock,
   buildStaticSystemPrompt,
-  buildSystemPromptWithMemory,
   buildTurnContext,
   computeCoreMemoryDigest,
   formatLocalDate,
@@ -35,9 +34,9 @@ test("ranks the named project across all topics and loads it when mentioned natu
   expect(results[0]?.topic).toBe("prem-exampleclient");
   expect(results[0]?.excerpt).toContain("project-specific reference");
   expect(await searchMemory("?!")).toEqual([]);
-  const prompt = await buildSystemPromptWithMemory("base", "legacy", "Parliamo di ExampleClient.");
-  expect(prompt).toContain("prem-exampleclient:\nCustomer overview");
-  expect(prompt).not.toContain("Casual mention of attestation.");
+  const turnContext = await buildTurnContext("legacy", "Parliamo di ExampleClient.");
+  expect(turnContext).toContain("prem-exampleclient:\nCustomer overview");
+  expect(turnContext).not.toContain("Casual mention of attestation.");
 });
 
 test("separates static system prompt from per-turn context and omits empty background reports", async () => {

@@ -8,7 +8,6 @@ import {
   type AntigravityQuotaSnapshot,
   getCachedAntigravityQuota,
 } from "../ai/antigravity-quota.ts";
-import type { AIProvider } from "../ai/provider.ts";
 import { logger } from "../lib/logger.ts";
 import { OAUTH_PENDING_TTL_MS } from "../lib/mcp-oauth.ts";
 import {
@@ -339,7 +338,6 @@ function mapRun(row: RawRunRow): RunSummary {
 function resolveAntigravityQuota(
   options: SnapshotOptions,
 ): Promise<AntigravityQuotaSnapshot | null> {
-  if (options.provider !== "antigravity") return Promise.resolve(null);
   if (options.readAntigravityQuota) {
     return options.readAntigravityQuota().catch(() => null);
   }
@@ -370,7 +368,6 @@ export interface SnapshotOptions {
   sharedDir: string;
   store: WorkStore;
   ownerId: number;
-  provider: AIProvider;
   model: string;
   defaultEffort?: string;
   readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
@@ -382,11 +379,7 @@ export async function getHubSnapshot(
 ): Promise<{ snapshot: HubSnapshot; fingerprint: string }> {
   const [todos, effort, connectors, voiceQuota, agyQuota, canvasPayload] = await Promise.all([
     readTodos(options.todosPath),
-    getReasoningEffort(
-      options.sharedDir,
-      options.defaultEffort ?? (options.provider === "antigravity" ? "xhigh" : "medium"),
-      options.provider,
-    ),
+    getReasoningEffort(options.sharedDir, options.defaultEffort),
     readConnectorSummaries(options.sharedDir),
     options.readVoiceQuota
       ? options.readVoiceQuota().catch(() => null)
@@ -457,7 +450,7 @@ export async function getHubSnapshot(
   const antigravityQuota = mapAntigravityQuota(agyQuota);
 
   const status = {
-    provider: options.provider,
+    provider: "antigravity" as const,
     model: options.model,
     effort,
     antigravityQuota,

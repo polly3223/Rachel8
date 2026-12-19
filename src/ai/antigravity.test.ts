@@ -297,7 +297,7 @@ test("an older ACP server cannot silently discard Rachel's system instructions",
   expect(methods).toEqual(["initialize"]);
 });
 
-test("external provider-agnostic MCP servers are mounted alongside rachel without making them eager", async () => {
+test("external MCP servers are mounted alongside rachel without making them eager", async () => {
   let newParams: unknown;
   const client = new RpcClient((packet) => {
     if (packet.method === "session/new") newParams = packet.params;

@@ -34,9 +34,20 @@ describe("envSchema", () => {
     );
   });
 
-  test("normalizes legacy AI_PROVIDER=claude to claudecode", () => {
-    expect(envSchema.parse({ ...VALID_BASE, AI_PROVIDER: "claude" }).AI_PROVIDER).toBe(
-      "claudecode",
-    );
+  test("ignores legacy provider env keys without failing startup", () => {
+    const parsed = envSchema.parse({
+      ...VALID_BASE,
+      AI_PROVIDER: "antigravity",
+      CODEX_MODEL: "gpt-6.2-astra",
+      CODEX_REASONING_EFFORT: "high",
+      CLAUDE_MODEL: "claude-opus-4-6",
+      ANTHROPIC_API_KEY: "sk-ant-legacy",
+      ANTIGRAVITY_MODEL: "gemini-4-neon",
+      ANTIGRAVITY_CLI_PATH: "/usr/local/bin/agy",
+      ANTIGRAVITY_REASONING_EFFORT: "xhigh",
+    });
+    expect(parsed.ANTIGRAVITY_MODEL).toBe("gemini-4-neon");
+    expect(parsed.ANTIGRAVITY_CLI_PATH).toBe("/usr/local/bin/agy");
+    expect(parsed.ANTIGRAVITY_REASONING_EFFORT).toBe("xhigh");
   });
 });

@@ -9,11 +9,7 @@ import {
 import type { BotContext } from "../bot.ts";
 
 export async function handleSetEffort(ctx: BotContext, effort: ReasoningEffort): Promise<void> {
-  if (env.AI_PROVIDER === "antigravity" && (effort === "max" || effort === "ultra")) {
-    await ctx.reply("Neon supports low, medium, high and xhigh.");
-    return;
-  }
-  await setReasoningEffort(env.SHARED_FOLDER_PATH, effort, env.AI_PROVIDER);
+  await setReasoningEffort(env.SHARED_FOLDER_PATH, effort);
   await ctx.reply(`Thinking effort set to ${effort}. It will apply from the next turn.`);
 }
 
@@ -22,8 +18,7 @@ export async function handleEffort(ctx: BotContext): Promise<void> {
   if (!requested) {
     const current = await getReasoningEffort(
       env.SHARED_FOLDER_PATH,
-      env.AI_PROVIDER === "antigravity" ? "xhigh" : Bun.env["CODEX_REASONING_EFFORT"],
-      env.AI_PROVIDER,
+      env.ANTIGRAVITY_REASONING_EFFORT,
     );
     await ctx.reply(`Current thinking effort: ${current}`);
     return;

@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
-import type { AIProvider } from "../ai/provider.ts";
 import { logger } from "../lib/logger.ts";
 import type { WorkStore } from "../lib/work-store.ts";
 import type { ElevenLabsQuota } from "../telegram/voice.ts";
@@ -47,7 +46,6 @@ export interface MiniAppServerOptions {
   todosPath: string;
   sharedDir: string;
   store: WorkStore;
-  provider: AIProvider;
   model: string;
   defaultEffort?: string;
   pollIntervalMs?: number;
@@ -121,7 +119,6 @@ export async function createMiniAppServer(
       sharedDir: options.sharedDir,
       store: options.store,
       ownerId: options.ownerId,
-      provider: options.provider,
       model: options.model,
       defaultEffort: options.defaultEffort,
       readVoiceQuota: options.readVoiceQuota,
@@ -207,7 +204,6 @@ export async function createMiniAppServer(
       "rachel.db-wal",
       "rachel.db-shm",
       "antigravity-settings.json",
-      "runtime-settings.json",
       "canvas",
     ]);
     const canvasDir = join(memDir, "canvas");

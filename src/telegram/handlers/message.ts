@@ -1,10 +1,8 @@
 import type { Message } from "grammy/types";
 
 import { steerConversation } from "../../ai/index.ts";
-import type { AIProvider } from "../../ai/provider.ts";
 import { getStore } from "../../ai/session-store.ts";
 import type { Input } from "../../ai/turn.ts";
-import { env } from "../../config/env.ts";
 import { redactRecord } from "../../lib/memory.ts";
 import type { BotContext } from "../bot.ts";
 import { telegram } from "../delivery.ts";
@@ -24,11 +22,9 @@ const STEER_INACTIVE_RE = /no active turn|not in progress|expected turn|turn.*mi
 
 export function useNativeMedia(
   kind: "audio" | "video",
-  provider: AIProvider = env.AI_PROVIDER,
   durationSeconds?: number,
   fileBytes?: number,
 ): boolean {
-  if (provider !== "antigravity") return false;
   const maxSeconds = kind === "audio" ? NATIVE_AUDIO_MAX_SECONDS : NATIVE_VIDEO_MAX_SECONDS;
   if (durationSeconds !== undefined && durationSeconds > maxSeconds) return false;
   if (fileBytes !== undefined && fileBytes > NATIVE_MEDIA_MAX_BYTES) return false;
@@ -44,7 +40,6 @@ function formatDuration(seconds?: number): string {
 }
 
 export interface BuildInputDeps {
-  provider?: AIProvider;
   download?: (fileId: string, name: string, signal?: AbortSignal) => Promise<string>;
   transcribe?: (filePath: string, signal?: AbortSignal) => Promise<string>;
   fileSize?: (filePath: string) => Promise<number | undefined>;
@@ -178,39 +173,28 @@ async function describeAudioAttachment(params: {
   path: string;
   duration?: number;
   size?: number;
-  provider: AIProvider;
   transcribe: (filePath: string, signal?: AbortSignal) => Promise<string>;
   signal?: AbortSignal;
 }): Promise<string> {
   const dur = formatDuration(params.duration);
-  if (useNativeMedia("audio", params.provider, params.duration, params.size)) {
+  if (useNativeMedia("audio", params.duration, params.size)) {
     return `Native audio attachment${dur ? ` (${dur})` : ""}: call read_file on ${params.path} to listen directly before replying.`;
   }
   try {
     const transcript = await params.transcribe(params.path, params.signal);
-    return params.provider === "antigravity"
-      ? `Audio transcript (Groq fallback for long audio${dur ? `, ${dur}` : ""}): ${transcript}`
-      : `Audio transcript: ${transcript}`;
+    return `Audio transcript (Groq fallback for long audio${dur ? `, ${dur}` : ""}): ${transcript}`;
   } catch {
     params.signal?.throwIfAborted();
     return "Automatic transcription failed; the original audio is saved above.";
   }
 }
 
-function describeVideoAttachment(
-  path: string,
-  provider: AIProvider,
-  duration?: number,
-  size?: number,
-): string | null {
+function describeVideoAttachment(path: string, duration?: number, size?: number): string {
   const dur = formatDuration(duration);
-  if (useNativeMedia("video", provider, duration, size)) {
+  if (useNativeMedia("video", duration, size)) {
     return `Native video attachment${dur ? ` (${dur})` : ""}: call read_file on ${path} to inspect it directly before replying.`;
   }
-  if (provider === "antigravity") {
-    return `Video attachment${dur ? ` (${dur})` : ""} exceeds the inline native limit; inspect it selectively if needed.`;
-  }
-  return null;
+  return `Video attachment${dur ? ` (${dur})` : ""} exceeds the inline native limit; inspect it selectively if needed.`;
 }
 
 async function appendMediaAttachment(params: {
@@ -218,14 +202,12 @@ async function appendMediaAttachment(params: {
   visited: Set<string>;
   texts: string[];
   images: string[];
-  provider: AIProvider;
   download: NonNullable<BuildInputDeps["download"]>;
   transcribe: NonNullable<BuildInputDeps["transcribe"]>;
   fileSize: NonNullable<BuildInputDeps["fileSize"]>;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { extracted, visited, texts, images, provider, download, transcribe, fileSize, signal } =
-    params;
+  const { extracted, visited, texts, images, download, transcribe, fileSize, signal } = params;
   if (extracted.stickerNote) texts.push(extracted.stickerNote);
   if (visited.has(extracted.media.file_id)) return;
   visited.add(extracted.media.file_id);
@@ -240,15 +222,13 @@ async function appendMediaAttachment(params: {
         path,
         duration: extracted.media.duration,
         size,
-        provider,
         transcribe,
         signal,
       }),
     );
     return;
   }
-  const note = describeVideoAttachment(path, provider, extracted.media.duration, size);
-  if (note) texts.push(note);
+  texts.push(describeVideoAttachment(path, extracted.media.duration, size));
 }
 
 export async function buildInput(
@@ -256,7 +236,6 @@ export async function buildInput(
   signal?: AbortSignal,
   deps: BuildInputDeps = {},
 ): Promise<Input> {
-  const provider = deps.provider ?? env.AI_PROVIDER;
   const download =
     deps.download ??
     ((fileId: string, name: string, abort?: AbortSignal) =>
@@ -285,7 +264,6 @@ export async function buildInput(
         visited,
         texts,
         images,
-        provider,
         download,
         transcribe,
         fileSize,

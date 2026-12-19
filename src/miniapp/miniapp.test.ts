@@ -226,8 +226,8 @@ describe("extractCanvasTitle & readCanvas", () => {
   });
 });
 
-describe("getHubSnapshot Antigravity quota gating & fingerprint stability", () => {
-  test("includes quota only for antigravity and ignores volatile fetchedAt in fingerprint", async () => {
+describe("getHubSnapshot Antigravity quota & fingerprint stability", () => {
+  test("includes Antigravity quota and ignores volatile fetchedAt in fingerprint", async () => {
     const dir = await mkdtemp(join(tmpdir(), "rachel-snapshot-quota-"));
     cleanupPaths.push(dir);
     const todosPath = join(dir, "todos.md");
@@ -258,25 +258,11 @@ describe("getHubSnapshot Antigravity quota gating & fingerprint stability", () =
       });
     };
 
-    const codexSnap = await getHubSnapshot({
-      todosPath,
-      sharedDir: dir,
-      store,
-      ownerId: OWNER_ID,
-      provider: "codex",
-      model: "gpt-6.2-astra",
-      readVoiceQuota: () => Promise.resolve(null),
-      readAntigravityQuota,
-    });
-    expect(quotaCalls).toBe(0);
-    expect(codexSnap.snapshot.status.antigravityQuota).toBeNull();
-
     const agyOne = await getHubSnapshot({
       todosPath,
       sharedDir: dir,
       store,
       ownerId: OWNER_ID,
-      provider: "antigravity",
       model: "gemini-4-neon",
       readVoiceQuota: () => Promise.resolve(null),
       readAntigravityQuota,
@@ -292,7 +278,6 @@ describe("getHubSnapshot Antigravity quota gating & fingerprint stability", () =
       sharedDir: dir,
       store,
       ownerId: OWNER_ID,
-      provider: "antigravity",
       model: "gemini-4-neon",
       readVoiceQuota: () => Promise.resolve(null),
       readAntigravityQuota,
@@ -305,7 +290,6 @@ describe("getHubSnapshot Antigravity quota gating & fingerprint stability", () =
       sharedDir: dir,
       store,
       ownerId: OWNER_ID,
-      provider: "antigravity",
       model: "gemini-4-neon",
       readVoiceQuota: () => Promise.resolve(null),
       readAntigravityQuota,
@@ -321,7 +305,7 @@ describe("createMiniAppServer", () => {
     const todosPath = join(dir, "todos.md");
     await writeFile(todosPath, "Last updated: 2026-12-02\n\n## Ops\n- [ ] Initial item\n", "utf8");
 
-    await setReasoningEffort(dir, "xhigh", "antigravity");
+    await setReasoningEffort(dir, "xhigh");
     const secretToken = "fluso_super_secret_token_value_12345";
     await saveFlusoCredentials(dir, { baseUrl: "https://api.fluso.ai/v1", token: secretToken });
     await upsertConnector(dir, "fluso", {
@@ -366,7 +350,6 @@ describe("createMiniAppServer", () => {
       todosPath,
       sharedDir: dir,
       store,
-      provider: "antigravity",
       model: "gemini-4-neon",
       pollIntervalMs: 150,
       heartbeatIntervalMs: 5_000,
@@ -553,7 +536,7 @@ describe("createMiniAppServer", () => {
     const todosPath = join(memDir, "context", "todos.md");
     await mkdir(join(memDir, "context"), { recursive: true });
     await writeFile(todosPath, "Last updated: 2026-12-04\n\n## Ops\n- [ ] Base\n", "utf8");
-    await setReasoningEffort(dir, "xhigh", "antigravity");
+    await setReasoningEffort(dir, "xhigh");
 
     const dbPath = join(memDir, "rachel.db");
     const store = new WorkStore(dbPath);
@@ -570,7 +553,6 @@ describe("createMiniAppServer", () => {
       todosPath,
       sharedDir: dir,
       store,
-      provider: "antigravity",
       model: "gemini-4-neon",
       pollIntervalMs: 60_000,
       heartbeatIntervalMs: 60_000,
@@ -606,7 +588,7 @@ describe("createMiniAppServer", () => {
     expect(afterTaskAdd.status.tasks.map((t) => t.name)).toEqual(["weekly-feedback-logs"]);
 
     // 2. Effort change -> fs.watch on antigravity-settings.json pushes immediately
-    await setReasoningEffort(dir, "high", "antigravity");
+    await setReasoningEffort(dir, "high");
     const afterEffort = await clientA.nextEvent();
     expect(afterEffort.status.effort).toBe("high");
 

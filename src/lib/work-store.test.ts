@@ -76,13 +76,14 @@ describe("durable work", () => {
     await Promise.all(
       Array.from({ length: 30 }, async (_, i) => {
         await Bun.sleep(i % 3);
-        store.saveSession("codex", String(i), `thread-${i}`);
+        store.saveSession("antigravity", String(i), `thread-${i}`);
       }),
     );
     store.db.close();
     const reload = new WorkStore(path);
-    for (let i = 0; i < 30; i++) expect(reload.session("codex", String(i))).toBe(`thread-${i}`);
-    reload.saveSession("codex", "0", "fresh");
+    for (let i = 0; i < 30; i++)
+      expect(reload.session("antigravity", String(i))).toBe(`thread-${i}`);
+    reload.saveSession("antigravity", "0", "fresh");
     expect(reload.db.query("SELECT previous_id FROM sessions WHERE key='0'").get()).toEqual({
       previous_id: "thread-0",
     });

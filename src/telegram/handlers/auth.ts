@@ -8,9 +8,7 @@ import {
 import type { BotContext } from "../bot.ts";
 
 export async function handleLogin(ctx: BotContext): Promise<void> {
-  const arg = commandArg(ctx.message?.text);
-  const message = await startLoginSession(arg);
-  await ctx.reply(message);
+  await ctx.reply(await startLoginSession());
 }
 
 export async function handleLoginCode(ctx: BotContext): Promise<void> {
@@ -20,17 +18,13 @@ export async function handleLoginCode(ctx: BotContext): Promise<void> {
     return;
   }
 
-  const message = await submitLoginCode(code);
-  await ctx.reply(message);
+  await ctx.reply(await submitLoginCode(code));
 }
 
 export async function handleLoginCancel(ctx: BotContext): Promise<void> {
-  const message = await cancelLoginSession();
-  await ctx.reply(message);
+  await ctx.reply(await cancelLoginSession());
 }
 
 export async function handleLoginStatus(ctx: BotContext): Promise<void> {
-  const arg = commandArg(ctx.message?.text);
-  const message = await getLoginStatusMessage(arg);
-  await ctx.reply(message);
+  await ctx.reply(await getLoginStatusMessage());
 }

@@ -1,4 +1,3 @@
-import type { AIProvider } from "../ai/provider.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../lib/reasoning-effort.ts";
 
 const EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
@@ -6,8 +5,6 @@ const EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
   medium: "Balances speed and reasoning depth for everyday tasks",
   high: "Greater reasoning depth for complex problems",
   xhigh: "Extra high reasoning depth for complex problems",
-  max: "Maximum reasoning depth for the hardest problems",
-  ultra: "Maximum reasoning with automatic task delegation",
 };
 
 export const EFFORT_SET_COMMANDS = REASONING_EFFORTS.map((effort) => ({
@@ -16,28 +13,17 @@ export const EFFORT_SET_COMMANDS = REASONING_EFFORTS.map((effort) => ({
   effort,
 }));
 
-function effortCommandsForProvider(provider?: AIProvider) {
-  return provider === "antigravity"
-    ? EFFORT_SET_COMMANDS.filter(({ effort }) => effort !== "max" && effort !== "ultra")
-    : EFFORT_SET_COMMANDS;
-}
+export const BOT_COMMANDS = [
+  { command: "help", description: "Explain all commands" },
+  { command: "refresh", description: "Save context and start a fresh thread" },
+  { command: "effort", description: "Show current thinking effort" },
+  ...EFFORT_SET_COMMANDS.map(({ command, description }) => ({
+    command,
+    description,
+  })),
+];
 
-export function botCommandsForProvider(provider?: AIProvider) {
-  return [
-    { command: "help", description: "Explain all commands" },
-    { command: "refresh", description: "Save context and start a fresh thread" },
-    { command: "effort", description: "Show current thinking effort" },
-    ...effortCommandsForProvider(provider).map(({ command, description }) => ({
-      command,
-      description,
-    })),
-  ];
-}
-
-export const BOT_COMMANDS = botCommandsForProvider();
-
-export function buildHelpText(provider?: AIProvider): string {
-  const effortCommands = effortCommandsForProvider(provider);
+export function buildHelpText(): string {
   return [
     "Rachel commands",
     "",
@@ -50,17 +36,17 @@ export function buildHelpText(provider?: AIProvider): string {
     "/answer <text> - Answer a question from an active task.",
     "/retry_delivery <work ID> - Retry sending a saved result without rerunning it.",
     "/capabilities - Discover configured connectors and tool availability.",
-    "Messages sent during a Codex or Antigravity task steer it. Other providers queue them.",
-    "/refresh - Save the active work, start a fresh AI thread, and load the handoff.",
+    "Messages sent during an active task steer it live.",
+    "/refresh - Save the active work, start a fresh thread, and load the handoff.",
     "",
-    "AI provider login",
-    "/login [codex|claudecode|antigravity] - Sign in. Without an argument, uses the configured provider.",
-    "/login_status [codex|claudecode|antigravity] - Check sign-in status.",
-    "/login_code <code> - Submit a code when Claude or Antigravity asks for one.",
-    "/login_cancel - Cancel an active provider login.",
+    "Antigravity login",
+    "/login - Sign in to Antigravity.",
+    "/login_status - Check Antigravity sign-in status.",
+    "/login_code <code> - Submit the Google authorization code.",
+    "/login_cancel - Cancel an active login.",
     "",
-    "MCP connectors (provider-agnostic)",
-    "Direct Model Context Protocol (MCP) connectors (linear, atlassian, attio, posthog) and Fluso Cloud (for Gmail, Slack, Google Workspace, etc.) work across Antigravity, Codex and Claude Code.",
+    "MCP connectors",
+    "Direct Model Context Protocol (MCP) connectors (linear, atlassian, attio, posthog) and Fluso Cloud (for Gmail, Slack, Google Workspace, etc.).",
     "/connector_connect <name> [https://url | fluso-token] - Connect a direct MCP preset, custom Streamable HTTP MCP, or Fluso.",
     "/connector_status [name] - Check connector auth status.",
     "/connector_callback <URL> - Complete OAuth authorization by pasting the redirected localhost callback URL.",
@@ -68,7 +54,7 @@ export function buildHelpText(provider?: AIProvider): string {
     "",
     "Thinking effort",
     "/effort - Show the current persistent effort.",
-    ...effortCommands.map(
+    ...EFFORT_SET_COMMANDS.map(
       ({ command, description }) => `/${command} - ${description}. Applies from the next turn.`,
     ),
   ].join("\n");

@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 
-import { connectCodex, RpcClient } from "./rpc.ts";
+import { connectStdio, RpcClient } from "./rpc.ts";
 
-const INVALID_CODEX_PROTOCOL_RE = /^Invalid Codex protocol message$/;
+const INVALID_PROTOCOL_RE = /^Invalid Antigravity protocol message$/;
+
+function connectTestServer(): RpcClient {
+  return connectStdio("Antigravity", process.execPath, [
+    `${import.meta.dir}/fixtures/rpc-server.ts`,
+  ]);
+}
 
 test("RPC matches out-of-order replies and dispatches requests without blocking notifications", async () => {
   const sent: { id?: number | string; method?: string; result?: unknown }[] = [];
@@ -38,7 +44,7 @@ test("closed transport rejects outstanding calls immediately", async () => {
 });
 
 test("stdio preserves Unicode separators and fragmented large replies", async () => {
-  const client = await connectCodex(`${import.meta.dir}/fixtures/rpc-server.ts`);
+  const client = connectTestServer();
   const events: unknown[] = [];
   client.onEvent = (_, params) => events.push(params);
   try {
@@ -50,19 +56,19 @@ test("stdio preserves Unicode separators and fragmented large replies", async ()
 });
 
 test("malformed JSON closes pending calls without exposing payloads", async () => {
-  const client = await connectCodex(`${import.meta.dir}/fixtures/rpc-server.ts`);
-  await expect(client.call("invalid", {})).rejects.toThrow(INVALID_CODEX_PROTOCOL_RE);
+  const client = connectTestServer();
+  await expect(client.call("invalid", {})).rejects.toThrow(INVALID_PROTOCOL_RE);
   await expect(client.call("next", {})).rejects.toThrow("closed");
 });
 
 test("event handler failures remain distinct from invalid JSON", async () => {
-  const client = await connectCodex(`${import.meta.dir}/fixtures/rpc-server.ts`);
+  const client = connectTestServer();
   const cause = new Error("handler failed");
   client.onEvent = () => {
     throw cause;
   };
   await expect(client.call("event", {})).rejects.toMatchObject({
-    message: "Codex message handler failed",
+    message: "Antigravity message handler failed",
     cause,
   });
 });

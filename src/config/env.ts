@@ -19,12 +19,9 @@ export const envSchema = z.object({
     }),
   NODE_ENV: z.enum(["development", "production", "test"]).default("production"),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
-  AI_PROVIDER: z
-    .enum(["claudecode", "codex", "claude", "antigravity"])
-    .default("codex")
-    .transform((value) => (value === "claude" ? "claudecode" : value)),
-  CODEX_MODEL: z.string().optional(),
   ANTIGRAVITY_MODEL: z.string().optional(),
+  ANTIGRAVITY_CLI_PATH: z.string().optional(),
+  ANTIGRAVITY_REASONING_EFFORT: z.string().optional(),
   ANTIGRAVITY_AUTO_APPROVE_TOOLS: z.string().optional(),
   ELEVENLABS_API_KEY: z.string().optional(),
   ELEVENLABS_VOICE_ID: z.string().optional(),

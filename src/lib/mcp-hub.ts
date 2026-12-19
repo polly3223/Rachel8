@@ -204,7 +204,7 @@ export class McpHub {
     }
   }
 
-  async getProviderMcpServers(): Promise<ExternalMcpServer[]> {
+  async getMcpServers(): Promise<ExternalMcpServer[]> {
     const connectors = await loadConnectors(this.sharedDir);
     const names = Object.keys(connectors).sort();
     const servers: ExternalMcpServer[] = [];

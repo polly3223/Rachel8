@@ -1,10 +1,10 @@
 import type { ExternalMcpServer } from "../lib/mcp-hub.ts";
-import type { Output } from "../lib/work-store.ts";
 
 export interface Input {
   text: string;
   images?: string[];
 }
+
 export interface TurnOptions {
   input: Input;
   instructions: string;
@@ -18,4 +18,3 @@ export interface TurnOptions {
   tool?: (name: string, args: unknown) => Promise<unknown>;
   mcpServers?: ExternalMcpServer[];
 }
-export type RunTurn = (options: TurnOptions) => Promise<Output>;

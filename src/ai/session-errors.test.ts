@@ -1,19 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { isCodexThreadUnavailableError, isContextOverflowError } from "./session-errors.ts";
-
-describe("isCodexThreadUnavailableError", () => {
-  test("recognizes errors that require a fresh thread", () => {
-    expect(isCodexThreadUnavailableError("thread_not_found")).toBe(true);
-    expect(isCodexThreadUnavailableError("Failed to resume thread abc")).toBe(true);
-    expect(isCodexThreadUnavailableError("Thread not found: abc")).toBe(true);
-  });
-
-  test("does not retry unrelated not-found errors", () => {
-    expect(isCodexThreadUnavailableError("File not found: report.md")).toBe(false);
-    expect(isCodexThreadUnavailableError("Linear issue not found")).toBe(false);
-  });
-});
+import { isContextOverflowError } from "./session-errors.ts";
 
 describe("isContextOverflowError", () => {
   test("recognizes common context limit errors", () => {

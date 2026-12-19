@@ -1,7 +1,6 @@
-import { env } from "../../config/env.ts";
 import type { BotContext } from "../bot.ts";
 import { buildHelpText } from "../commands.ts";
 
 export async function handleHelp(ctx: BotContext): Promise<void> {
-  await ctx.reply(buildHelpText(env.AI_PROVIDER));
+  await ctx.reply(buildHelpText());
 }

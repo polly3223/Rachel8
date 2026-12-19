@@ -153,7 +153,7 @@ async function openAntigravitySession(
       }),
     ).sessionId;
   }
-  const effort = await getReasoningEffort(env.SHARED_FOLDER_PATH, "xhigh", "antigravity");
+  const effort = await getReasoningEffort(env.SHARED_FOLDER_PATH, env.ANTIGRAVITY_REASONING_EFFORT);
   await client.call("session/set_model", {
     sessionId,
     modelId: resolveAntigravityModel(effort),
@@ -210,7 +210,7 @@ export async function runAntigravity(options: TurnOptions, connection?: RpcClien
   options.signal.throwIfAborted();
   const client =
     connection ??
-    connectStdio("Antigravity", await resolveCliPath("antigravity"), [
+    connectStdio("Antigravity", await resolveCliPath(env.ANTIGRAVITY_CLI_PATH), [
       "acp",
       "--disable-telemetry",
       "--add-dir",

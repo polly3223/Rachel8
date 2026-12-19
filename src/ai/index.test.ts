@@ -9,26 +9,28 @@ test("failed context bootstrap preserves the original conversation mapping", asy
       "--eval",
       `
     import { mock } from "bun:test";
-    Bun.env.AI_PROVIDER = "codex";
-    mock.module("./src/ai/auth.ts", () => ({ assertProviderAuthenticated: async () => {}, isProviderAuthFailure: () => false, ProviderAuthError: Error }));
+    mock.module("./src/ai/auth.ts", () => ({ isAntigravityAuthFailure: () => false, ProviderAuthError: Error }));
     let turns = 0;
-    mock.module("./src/ai/codex.ts", () => ({ runCodex: async options => {
-      turns++;
-      if (turns === 1) {
-        options.onSession("original-thread");
-        const path = options.input.text.match(/Write the handoff to this exact path: (.+)/)[1];
-        await Bun.write(path, "Saved project state and completed actions. Keep the owner preferences and resume the pending review.");
-        return {text:"CONTEXT_HANDOFF_READY"};
-      }
-      options.onSession("failed-bootstrap-thread");
-      throw new Error("capacity");
-    }}));
-    const {getStore} = await import("./src/ai/session-store.ts");
+    mock.module("./src/ai/antigravity.ts", () => ({
+      AntigravitySessionUnavailable: class extends Error {},
+      runAntigravity: async options => {
+        turns++;
+        if (turns === 1) {
+          options.onSession("original-thread");
+          const path = options.input.text.match(/Write the handoff to this exact path: (.+)/)[1];
+          await Bun.write(path, "Saved project state and completed actions. Keep the owner preferences and resume the pending review.");
+          return {text:"CONTEXT_HANDOFF_READY"};
+        }
+        options.onSession("failed-bootstrap-thread");
+        throw new Error("capacity");
+      },
+    }));
+    const {getStore, SESSION_PROVIDER} = await import("./src/ai/session-store.ts");
     const {refreshConversationContext} = await import("./src/ai/index.ts");
-    getStore().saveSession("codex", "owner", "original-thread");
+    getStore().saveSession(SESSION_PROVIDER, "owner", "original-thread");
     let failed = false;
     try { await refreshConversationContext("owner"); } catch { failed = true; }
-    if (!failed || turns !== 2 || getStore().session("codex", "owner") !== "original-thread") throw new Error("Original mapping lost or work retried");
+    if (!failed || turns !== 2 || getStore().session(SESSION_PROVIDER, "owner") !== "original-thread") throw new Error("Original mapping lost or work retried");
     if (getStore().db.query("SELECT * FROM sessions").all().length !== 1) throw new Error("Staged mapping leaked");
   `,
     ],
@@ -47,8 +49,7 @@ test("antigravity keeps system instructions static across turns and passes dynam
       "--eval",
       `
     import { mock } from "bun:test";
-    Bun.env.AI_PROVIDER = "antigravity";
-    mock.module("./src/ai/auth.ts", () => ({ assertProviderAuthenticated: async () => {}, isProviderAuthFailure: () => false, ProviderAuthError: Error }));
+    mock.module("./src/ai/auth.ts", () => ({ isAntigravityAuthFailure: () => false, ProviderAuthError: Error }));
     const seen = [];
     mock.module("./src/ai/antigravity.ts", () => ({
       AntigravitySessionUnavailable: class extends Error {},
@@ -84,8 +85,7 @@ test("antigravity hot-reloads core memory once when changed, skips when unchange
       "--eval",
       `
     import { mock } from "bun:test";
-    Bun.env.AI_PROVIDER = "antigravity";
-    mock.module("./src/ai/auth.ts", () => ({ assertProviderAuthenticated: async () => {}, isProviderAuthFailure: () => false, ProviderAuthError: Error }));
+    mock.module("./src/ai/auth.ts", () => ({ isAntigravityAuthFailure: () => false, ProviderAuthError: Error }));
     class FakeUnavailable extends Error {}
     const seen = [];
     let failNextResume = false;

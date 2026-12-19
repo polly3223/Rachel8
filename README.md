@@ -1,17 +1,17 @@
 # Rachel8
 
-A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) and strict TypeScript with 6 runtime dependencies. Runs 24/7 on a Linux VPS or Mac mini behind a single-owner auth guard, backed by one SQLite database and plain Markdown memory files.
+A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) 1.5 and strict TypeScript with 4 runtime dependencies. Runs 24/7 on a Linux VPS or Mac mini behind a single-owner auth guard, powered by Google Antigravity (`agy` over ACP) and backed by one SQLite database and plain Markdown memory files.
 
 ## Highlights
 
-- **Multi-provider runtime (`AI_PROVIDER`):** Switch cleanly between **Codex** (bundled stdio app-server, default), **Antigravity** (`agy` over ACP with prompt-cached static instructions, native short audio/video media routing, and live turn steering), and **Claude Code** (Claude Agent SDK).
+- **Antigravity ACP runtime (`agy`):** Direct JSON-RPC 2.0 over stdio ACP adapter with prompt-cached static instructions, native short audio/video media routing via `read_file`, persistent reasoning effort (`low` / `medium` / `high` / `xhigh`), and live mid-turn steering.
 - **Single SQLite state (`rachel-memory/rachel.db`):** Runs, scheduled tasks, session IDs, delivery receipts, managed workers, and the derived FTS5 memory index live in one WAL-mode `bun:sqlite` database.
-- **Markdown memory + FTS5 BM25 search:** Plain Markdown files (`MEMORY.md`, `context/*.md`, `context/_archive/*.md`, `customers/*/OVERVIEW.md`) remain the human-editable source of truth, incrementally indexed into SQLite FTS5 by `(mtime_ms, size)`. Antigravity sessions also hot-reload `MEMORY.md` once whenever its SHA-256 digest changes, without breaking prompt caching.
+- **Markdown memory + FTS5 BM25 search:** Plain Markdown files (`MEMORY.md`, `context/*.md`, `context/_archive/*.md`, `customers/*/OVERVIEW.md`) remain the human-editable source of truth, incrementally indexed into SQLite FTS5 by `(mtime_ms, size)`. Sessions also hot-reload `MEMORY.md` once whenever its SHA-256 digest changes, without breaking prompt caching.
 - **Chief-of-Staff durable workers (`rachel_workers`):** Delegate bounded background assignments to named workers (up to 2 concurrent background runs alongside foreground chat). Each worker serializes its own turns, persists checkpoints and receipts, and queues a single chief review in the original chat on completion.
 - **Serialized tasks with explicit recovery (`rachel_tasks`):** Cron (`Europe/Rome` default, DST-safe via `croner`), delayed one-offs, reminders, shell tasks, and agent tasks share the durable queue. Restarts record interruptions instead of blindly replaying side effects; recover explicitly with `/resume <work ID>` or `/retry_delivery <work ID>`.
-- **Provider-agnostic MCP Hub:** Connect Streamable HTTP MCP servers with Dynamic Client Registration OAuth (Linear, Atlassian, Attio, PostHog, or custom HTTPS endpoints) and Fluso Cloud apps (Gmail, Slack, Google Workspace) once in an encrypted-permission vault (`0600`) and expose them across all three providers via a local Unix-socket bridge.
-- **Telegram Rich Messages and voice:** Native rich Markdown delivery up to 32,768 characters with paragraph-aware chunking and single-receipt fallback, album grouping, quoted reply context, mid-turn steering, incoming speech-to-text (Groq or OpenAI), and optional ElevenLabs Opus OGG voice notes (`rachel_speak`).
-- **Optional Telegram Mini App Hub:** Opt-in read-only live dashboard (`MINIAPP_URL`) served on loopback by `Bun.serve`, authenticated via HMAC-SHA256 `X-Telegram-Init-Data` + `OWNER_TELEGRAM_USER_ID`, with live SSE updates (`fs.watch`) across `To-Do`, `Status` (engine, Antigravity & ElevenLabs quotas, runs, workers, schedules, connectors), and a sandboxed `Canvas` tab (`rachel-memory/canvas/current.html`).
+- **Local MCP Hub:** Connect Streamable HTTP MCP servers with Dynamic Client Registration OAuth (Linear, Atlassian, Attio, PostHog, or custom HTTPS endpoints) and Fluso Cloud apps (Gmail, Slack, Google Workspace) once in an encrypted-permission vault (`0600`) and expose them to Antigravity via a local Unix-socket bridge.
+- **Telegram Rich Messages and voice:** Native rich Markdown delivery up to 32,768 characters with paragraph-aware chunking and single-receipt fallback, album grouping, quoted reply context, live mid-turn steering, Groq/OpenAI speech-to-text fallback for long audio, and optional ElevenLabs Opus OGG voice notes (`rachel_speak`).
+- **Optional Telegram Mini App Hub:** Opt-in read-only live dashboard (`MINIAPP_URL`) served on loopback by `Bun.serve`, authenticated via HMAC-SHA256 `X-Telegram-Init-Data` + `OWNER_TELEGRAM_USER_ID`, with live SSE updates (`fs.watch`) across `To-Do`, `Status` (Antigravity engine & 5-hour/Weekly quotas, ElevenLabs quota, runs, workers, schedules, connectors), and a sandboxed `Canvas` tab (`rachel-memory/canvas/current.html`).
 
 ## Quick Start
 
@@ -20,10 +20,7 @@ A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) 
 - [Bun](https://bun.sh) 1.5.0+
 - A Telegram bot token from [@BotFather](https://t.me/BotFather) (`/newbot`)
 - Your numeric Telegram user ID from [@userinfobot](https://t.me/userinfobot)
-- One logged-in provider CLI:
-  - `codex` (default): bundled with `bun install`; sign in with `bunx codex login`
-  - `antigravity`: install [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli) and sign in with `agy acp --login` (or `/login antigravity` on Telegram)
-  - `claudecode`: install Claude Code and sign in with `claude login`
+- [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli), signed in via `agy acp --login` (or `/login` on Telegram)
 
 ### 3-Step Setup
 
@@ -81,19 +78,19 @@ systemctl --user status rachel8
 
 ## Telegram Controls
 
-| Command                                  | Purpose                                                                                                |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `/status`                                | Active queue, recent runs, token usage, and delivery retry counts                                      |
-| `/stop [work ID]`                        | Cancel queued work or abort an active run                                                              |
-| `/resume <work ID>`                      | Explicitly recover an interrupted, failed, or cancelled run                                            |
-| `/retry_delivery <work ID>`              | Re-send a saved result without re-running execution                                                    |
-| `/workers`                               | Inspect managed background workers and chief review states                                             |
-| `/answer <text>`                         | Answer a pending provider permission or user-input prompt                                              |
-| `/refresh`                               | Save a handoff summary and roll over to a fresh provider thread                                        |
-| `/effort`                                | View or set reasoning effort (`low`, `medium`, `high`, `xhigh`, plus `max`/`ultra` on Codex)           |
-| `/capabilities`                          | Inspect live MCP connectors, built-in tools, and local skills                                          |
-| `/login`                                 | Re-authenticate the configured provider CLI remotely (`/login_status`, `/login_code`, `/login_cancel`) |
-| `/connector_connect <name> [url\|token]` | Connect or register an MCP server (`/connector_callback`, `/connector_status`, `/connector_cancel`)    |
+| Command                                  | Purpose                                                                                             |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `/status`                                | Active queue, recent runs, token usage, and delivery retry counts                                   |
+| `/stop [work ID]`                        | Cancel queued work or abort an active run                                                           |
+| `/resume <work ID>`                      | Explicitly recover an interrupted, failed, or cancelled run                                         |
+| `/retry_delivery <work ID>`              | Re-send a saved result without re-running execution                                                 |
+| `/workers`                               | Inspect managed background workers and chief review states                                          |
+| `/answer <text>`                         | Answer a pending permission or user-input prompt                                                    |
+| `/refresh`                               | Save a handoff summary and roll over to a fresh Antigravity thread                                  |
+| `/effort`                                | View or set reasoning effort (`low`, `medium`, `high`, `xhigh`)                                     |
+| `/capabilities`                          | Inspect live MCP connectors, built-in tools, and local skills                                       |
+| `/login`                                 | Re-authenticate Antigravity CLI remotely (`/login_status`, `/login_code`, `/login_cancel`)          |
+| `/connector_connect <name> [url\|token]` | Connect or register an MCP server (`/connector_callback`, `/connector_status`, `/connector_cancel`) |
 
 ## Architecture & Directory Layout
 
@@ -104,29 +101,28 @@ Rachel8/
 │   ├── config/
 │   │   └── env.ts              # Zod-validated env config (2 required keys, ./shared default)
 │   ├── ai/
-│   │   ├── index.ts            # Provider dispatcher, memory hot-reload, session fallback, /refresh
+│   │   ├── index.ts            # Turn orchestration, memory hot-reload, session fallback, /refresh
 │   │   ├── antigravity.ts      # Google Antigravity ACP adapter (static systemPrompt + live steer)
 │   │   ├── antigravity-quota.ts# Cached Antigravity CLI usage quota reader (agy usage --json)
-│   │   ├── codex.ts            # Bundled Codex stdio app-server adapter
-│   │   ├── claude.ts           # Claude Agent SDK adapter
-│   │   ├── rpc.ts              # Minimal JSONL stdio RPC client
-│   │   ├── auth.ts             # Provider auth verification and login error detection
+│   │   ├── rpc.ts              # Minimal JSON-RPC 2.0 JSONL stdio transport
+│   │   ├── auth.ts             # Antigravity auth status and login error detection
+│   │   ├── cli-path.ts         # Antigravity CLI (`agy`) binary resolver
 │   │   ├── prompt.ts           # Base system prompt
-│   │   └── session-store.ts    # SQLite WorkStore singleton + legacy session migration
+│   │   └── session-store.ts    # SQLite WorkStore singleton
 │   ├── lib/
 │   │   ├── work-store.ts       # Single SQLite store (rachel.db: tasks, runs, sessions, workers, FTS5)
 │   │   ├── tasks.ts            # WorkRunner (execution + independent at-least-once delivery)
 │   │   ├── workers.ts          # Chief-of-Staff durable worker coordinator
 │   │   ├── memory.ts           # Markdown memory, secret redaction, FTS5 BM25 sync & search
 │   │   ├── capabilities.ts     # Built-in Rachel tools (memory, tasks, workers, artifact, speak)
-│   │   ├── mcp-hub.ts          # Unix-socket MCP hub + provider stdio bridge
+│   │   ├── mcp-hub.ts          # Unix-socket MCP hub + stdio bridge
 │   │   ├── mcp-oauth.ts        # DCR OAuth 2.1 + PKCE vault provider
 │   │   ├── mcp-fluso.ts        # Fluso Cloud API tool adapter
 │   │   ├── mcp-store.ts        # Mode-0600 symlink-safe vault storage
 │   │   ├── connector-session.ts# Telegram connector onboarding flows
-│   │   ├── login-session.ts    # Remote provider CLI login manager
+│   │   ├── login-session.ts    # Remote Antigravity CLI login manager
 │   │   ├── runtime.ts          # Wiring between WorkRunner, AI engine, and Telegram delivery
-│   │   └── reasoning-effort.ts # Per-provider persisted reasoning effort
+│   │   └── reasoning-effort.ts # Persisted Antigravity reasoning effort (`antigravity-settings.json`)
 │   ├── miniapp/
 │   │   ├── server.ts           # Loopback Bun.serve HTTP + SSE server with fs.watch
 │   │   ├── auth.ts             # Telegram WebApp HMAC-SHA256 initData verifier

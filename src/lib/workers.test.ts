@@ -336,12 +336,12 @@ test("restart preserves completed handoffs and interrupts uncertain sends withou
     message: "Correction",
   }) as Work;
   store.db.run("UPDATE runs SET state='steering' WHERE id=?", [message.id]);
-  store.saveSession("codex", `worker:${b.id}`, "saved-session");
+  store.saveSession("antigravity", `worker:${b.id}`, "saved-session");
   store.finish(chief.id, "succeeded", { text: "" });
   store.db.close();
   const reopened = new WorkStore(path);
   reopened.recover();
-  expect(reopened.session("codex", `worker:${b.id}`)).toBe("saved-session");
+  expect(reopened.session("antigravity", `worker:${b.id}`)).toBe("saved-session");
   expect(reopened.get(bRunId)?.state).toBe("interrupted");
   expect(reopened.get(message.id)?.state).not.toBe("queued");
   expect(reopened.claim("task")).toBeNull();

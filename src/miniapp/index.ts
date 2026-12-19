@@ -9,12 +9,6 @@ import { createMiniAppServer, type MiniAppServerHandle } from "./server.ts";
 
 let handle: MiniAppServerHandle | null = null;
 
-function activeModelLabel(): string {
-  if (env.AI_PROVIDER === "antigravity") return env.ANTIGRAVITY_MODEL ?? "gemini-4-neon";
-  if (env.AI_PROVIDER === "codex") return env.CODEX_MODEL ?? "default";
-  return env.AI_PROVIDER;
-}
-
 export async function startMiniApp(api: Api): Promise<void> {
   if (!env.MINIAPP_URL) return;
   if (handle) return;
@@ -29,10 +23,8 @@ export async function startMiniApp(api: Api): Promise<void> {
     todosPath,
     sharedDir: env.SHARED_FOLDER_PATH,
     store: getStore(),
-    provider: env.AI_PROVIDER,
-    model: activeModelLabel(),
-    defaultEffort:
-      env.AI_PROVIDER === "antigravity" ? "xhigh" : (Bun.env["CODEX_REASONING_EFFORT"] ?? "medium"),
+    model: env.ANTIGRAVITY_MODEL ?? "gemini-4-neon",
+    defaultEffort: env.ANTIGRAVITY_REASONING_EFFORT,
   });
 
   logger.info("Mini App server started", { port: handle.port, url: env.MINIAPP_URL });

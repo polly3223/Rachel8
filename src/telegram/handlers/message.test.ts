@@ -168,23 +168,16 @@ test("status keeps older active work visible and splits a full queue into valid 
   for (const run of [old, ...queued]) store.finish(run.id, "succeeded", { text: "" });
 });
 
-test("useNativeMedia enables native audio/video only on Antigravity within duration and size limits", () => {
-  expect(useNativeMedia("audio", "antigravity", 45, 50_000)).toBe(true);
-  expect(
-    useNativeMedia("audio", "antigravity", NATIVE_AUDIO_MAX_SECONDS, NATIVE_MEDIA_MAX_BYTES),
-  ).toBe(true);
-  expect(useNativeMedia("audio", "antigravity", NATIVE_AUDIO_MAX_SECONDS + 1, 50_000)).toBe(false);
-  expect(useNativeMedia("audio", "antigravity", 30, NATIVE_MEDIA_MAX_BYTES + 1)).toBe(false);
-  expect(useNativeMedia("audio", "codex", 10, 10_000)).toBe(false);
-  expect(useNativeMedia("audio", "claudecode", 10, 10_000)).toBe(false);
-  expect(useNativeMedia("video", "antigravity", NATIVE_VIDEO_MAX_SECONDS, 2_000_000)).toBe(true);
-  expect(useNativeMedia("video", "antigravity", NATIVE_VIDEO_MAX_SECONDS + 1, 2_000_000)).toBe(
-    false,
-  );
-  expect(useNativeMedia("video", "codex", 10, 1_000_000)).toBe(false);
+test("useNativeMedia enables native audio/video within duration and size limits", () => {
+  expect(useNativeMedia("audio", 45, 50_000)).toBe(true);
+  expect(useNativeMedia("audio", NATIVE_AUDIO_MAX_SECONDS, NATIVE_MEDIA_MAX_BYTES)).toBe(true);
+  expect(useNativeMedia("audio", NATIVE_AUDIO_MAX_SECONDS + 1, 50_000)).toBe(false);
+  expect(useNativeMedia("audio", 30, NATIVE_MEDIA_MAX_BYTES + 1)).toBe(false);
+  expect(useNativeMedia("video", NATIVE_VIDEO_MAX_SECONDS, 2_000_000)).toBe(true);
+  expect(useNativeMedia("video", NATIVE_VIDEO_MAX_SECONDS + 1, 2_000_000)).toBe(false);
 });
 
-test("Antigravity skips Groq transcription for short voice notes and instructs native read_file", async () => {
+test("skips Groq transcription for short voice notes and instructs native read_file", async () => {
   let transcribed = 0;
   const voiceMsg = {
     ...message(601),
@@ -192,7 +185,6 @@ test("Antigravity skips Groq transcription for short voice notes and instructs n
     voice: { file_id: "voice-short", file_unique_id: "vs1", duration: 42, file_size: 80_000 },
   } as unknown as Message;
   const input = await buildInput({ messages: [voiceMsg] }, undefined, {
-    provider: "antigravity",
     download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
     transcribe: () => {
       transcribed += 1;
@@ -207,7 +199,7 @@ test("Antigravity skips Groq transcription for short voice notes and instructs n
   expect(input.text).not.toContain("Audio transcript");
 });
 
-test("Antigravity falls back to Groq transcription for long or oversized audio recordings", async () => {
+test("falls back to Groq transcription for long or oversized audio recordings", async () => {
   const calls: string[] = [];
   const longAudio = {
     ...message(602),
@@ -231,7 +223,6 @@ test("Antigravity falls back to Groq transcription for long or oversized audio r
     },
   } as unknown as Message;
   const input = await buildInput({ messages: [longAudio, oversizedDoc] }, undefined, {
-    provider: "antigravity",
     download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
     fileSize: () => Promise.resolve(NATIVE_MEDIA_MAX_BYTES + 1024),
     transcribe: (path) => {
@@ -251,27 +242,7 @@ test("Antigravity falls back to Groq transcription for long or oversized audio r
   );
 });
 
-test("Non-Antigravity providers keep Groq transcription for short voice messages", async () => {
-  let transcribed = 0;
-  const voiceMsg = {
-    ...message(604),
-    text: undefined,
-    voice: { file_id: "voice-codex", file_unique_id: "vc1", duration: 15, file_size: 20_000 },
-  } as unknown as Message;
-  const input = await buildInput({ messages: [voiceMsg] }, undefined, {
-    provider: "codex",
-    download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
-    transcribe: () => {
-      transcribed += 1;
-      return Promise.resolve("hello from whisper");
-    },
-  });
-  expect(transcribed).toBe(1);
-  expect(input.text).toContain("Audio transcript: hello from whisper");
-  expect(input.text).not.toContain("Native audio attachment");
-});
-
-test("Antigravity routes short videos natively via read_file and flags oversized videos", async () => {
+test("routes short videos natively via read_file and flags oversized videos", async () => {
   let transcribed = 0;
   const shortVideo = {
     ...message(605),
@@ -298,7 +269,6 @@ test("Antigravity routes short videos natively via read_file and flags oversized
     },
   } as unknown as Message;
   const input = await buildInput({ messages: [shortVideo, longVideo] }, undefined, {
-    provider: "antigravity",
     download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
     transcribe: () => {
       transcribed += 1;

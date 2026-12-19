@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
 
-// Synthetic provider: input uses ASCII; output exercises real UTF-8 pipe boundaries.
+// Synthetic JSON-RPC stdio server: input uses ASCII; output exercises real UTF-8 pipe boundaries.
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method } = JSON.parse(line) as { id?: number; method: string };
   if (method === "initialize") console.log(JSON.stringify({ id, result: {} }));

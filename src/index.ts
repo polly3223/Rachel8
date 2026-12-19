@@ -8,7 +8,7 @@ import { initializeMemorySystem } from "./lib/memory.ts";
 import { shutdownRuntime, startRuntime } from "./lib/runtime.ts";
 import { shutdownMiniApp, startMiniApp } from "./miniapp/index.ts";
 import { bot } from "./telegram/bot.ts";
-import { botCommandsForProvider } from "./telegram/commands.ts";
+import { BOT_COMMANDS } from "./telegram/commands.ts";
 import { sendChunks } from "./telegram/delivery.ts";
 
 if (existsSync("/.dockerenv") || Bun.env["RACHEL_CLOUD"] === "true")
@@ -16,7 +16,7 @@ if (existsSync("/.dockerenv") || Bun.env["RACHEL_CLOUD"] === "true")
 await initializeMemorySystem();
 await bot.init();
 await bot.api
-  .setMyCommands([...botCommandsForProvider(env.AI_PROVIDER)])
+  .setMyCommands([...BOT_COMMANDS])
   .catch(() => logger.warn("Could not sync Telegram command menu"));
 const notify = (text: string) => sendChunks(env.OWNER_TELEGRAM_USER_ID, text, false);
 setLoginNotifier(notify);

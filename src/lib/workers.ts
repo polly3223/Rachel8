@@ -12,7 +12,7 @@ const fields = {
   requestId: slug,
   message: z.string().min(1).max(16000),
 };
-// Codex function tools require an object at the root; the union validates action-specific fields.
+// MCP function tools require an object at the root; the union validates action-specific fields.
 export const workerToolSchema = z.object({
   action: z.enum(["start", "list", "status", "message", "stop"]),
   ...z.object(fields).partial().shape,

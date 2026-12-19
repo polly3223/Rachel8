@@ -14,23 +14,19 @@ import {
   appendToDailyLog,
   buildCoreMemoryUpdateBlock,
   buildStaticSystemPrompt,
-  buildSystemPromptWithMemory,
   buildTurnContext,
   computeCoreMemoryDigest,
   redactSecrets,
 } from "../lib/memory.ts";
 import type { Output, WorkStore } from "../lib/work-store.ts";
 import { AntigravitySessionUnavailable, runAntigravity } from "./antigravity.ts";
-import { assertProviderAuthenticated, isProviderAuthFailure, ProviderAuthError } from "./auth.ts";
-import { runClaude } from "./claude.ts";
-import { runCodex } from "./codex.ts";
+import { isAntigravityAuthFailure, ProviderAuthError } from "./auth.ts";
 import { type ConversationKey, normalizeConversationKey } from "./conversation.ts";
 import { BASE_SYSTEM_PROMPT } from "./prompt.ts";
-import { isCodexThreadUnavailableError, isContextOverflowError } from "./session-errors.ts";
-import { getStore } from "./session-store.ts";
-import type { Input } from "./turn.ts";
+import { isContextOverflowError } from "./session-errors.ts";
+import { getStore, SESSION_PROVIDER } from "./session-store.ts";
+import type { Input, TurnOptions } from "./turn.ts";
 
-const SESSION_NOT_FOUND_RE = /no conversation found|session not found/i;
 const queue = new KeyedQueue<string>();
 
 interface Control {
@@ -47,8 +43,6 @@ export interface GenerateOptions {
   onProgress?: (text: string) => Promise<void>;
   onQuestion?: (text: string, options: string[]) => Promise<void>;
 }
-
-const provider = env.AI_PROVIDER === "claudecode" ? "claude" : env.AI_PROVIDER;
 
 export function answerConversation(key: ConversationKey, text: string): boolean {
   const control = active.get(String(key));
@@ -84,32 +78,22 @@ async function prepareTurnInputs(
   sessionId: string | undefined,
   store: WorkStore,
 ) {
-  const isAntigravity = env.AI_PROVIDER === "antigravity";
-  const memoryDigest = isAntigravity ? await computeCoreMemoryDigest() : null;
-  const instructions = isAntigravity
-    ? await buildStaticSystemPrompt(BASE_SYSTEM_PROMPT)
-    : await buildSystemPromptWithMemory(
-        `${BASE_SYSTEM_PROMPT}\nCurrent work ID: ${options.runId ?? "interactive"}; conversation: ${key}.`,
-        key,
-        input.text,
-      );
-  const baseTurnContext = isAntigravity
-    ? await buildTurnContext(key, input.text, options.runId)
-    : "";
+  const [memoryDigest, instructions, baseTurnContext] = await Promise.all([
+    computeCoreMemoryDigest(),
+    buildStaticSystemPrompt(BASE_SYSTEM_PROMPT),
+    buildTurnContext(key, input.text, options.runId),
+  ]);
   const needsCoreRefresh =
-    isAntigravity &&
-    Boolean(sessionId) &&
-    memoryDigest !== null &&
-    store.sessionMemoryHash(provider, key) !== memoryDigest;
+    Boolean(sessionId) && store.sessionMemoryHash(SESSION_PROVIDER, key) !== memoryDigest;
   const coreUpdateBlock = needsCoreRefresh ? await buildCoreMemoryUpdateBlock() : "";
-  const providerInput = formatInputWithContext(
+  const turnInput = formatInputWithContext(
     input,
     [coreUpdateBlock, baseTurnContext].filter(Boolean).join("\n\n"),
   );
   const freshFallbackInput = needsCoreRefresh
     ? formatInputWithContext(input, baseTurnContext)
-    : providerInput;
-  return { instructions, providerInput, freshFallbackInput, memoryDigest };
+    : turnInput;
+  return { instructions, turnInput, freshFallbackInput, memoryDigest };
 }
 
 function createAskHandler(
@@ -139,41 +123,31 @@ function createAskHandler(
 }
 
 function isUnusableSessionError(error: unknown): boolean {
-  const text = String(error);
-  if (provider === "antigravity") {
-    return error instanceof AntigravitySessionUnavailable || isContextOverflowError(text);
-  }
-  return (
-    isContextOverflowError(text) ||
-    isCodexThreadUnavailableError(text) ||
-    SESSION_NOT_FOUND_RE.test(text)
-  );
+  return error instanceof AntigravitySessionUnavailable || isContextOverflowError(String(error));
 }
 
 async function executeTurnWithFallback(params: {
-  turn: typeof runCodex;
-  turnOptions: Parameters<typeof runCodex>[0];
+  turnOptions: TurnOptions;
   freshFallbackInput: Input;
   sessionId: string | undefined;
-  memoryDigest: string | null;
+  memoryDigest: string;
   key: string;
   runId: number | undefined;
   control: Control;
   store: WorkStore;
 }): Promise<Output> {
-  const { turn, turnOptions, freshFallbackInput, sessionId, memoryDigest, key, runId, control } =
-    params;
+  const { turnOptions, freshFallbackInput, sessionId, memoryDigest, key, runId, control } = params;
   try {
-    const output = await turn(turnOptions);
-    if (memoryDigest) params.store.saveSessionMemoryHash(provider, key, memoryDigest);
+    const output = await runAntigravity(turnOptions);
+    params.store.saveSessionMemoryHash(SESSION_PROVIDER, key, memoryDigest);
     return output;
   } catch (error) {
     if (control.abort.signal.aborted) throw new DOMException("Stopped", "AbortError");
-    if (isProviderAuthFailure(env.AI_PROVIDER, error)) throw new ProviderAuthError(env.AI_PROVIDER);
+    if (isAntigravityAuthFailure(error)) throw new ProviderAuthError();
     if (!(sessionId && isUnusableSessionError(error))) throw error;
     // No retry for capacity, tool failures or uncertain side effects. Only an unusable session.
     const checkpoint = runId ? params.store.get(runId)?.checkpoint : null;
-    const output = await turn({
+    const output = await runAntigravity({
       ...turnOptions,
       sessionId: undefined,
       input: {
@@ -181,7 +155,7 @@ async function executeTurnWithFallback(params: {
         text: `The previous thread (${sessionId}) could not continue. Its tools may already have completed actions. Read the current project files and saved receipts before continuing; do not repeat completed sends or deployments.\n${checkpoint ? `Saved active-work checkpoint (context only):\n${checkpoint}\n\n` : ""}${freshFallbackInput.text}`,
       },
     });
-    if (memoryDigest) params.store.saveSessionMemoryHash(provider, key, memoryDigest);
+    params.store.saveSessionMemoryHash(SESSION_PROVIDER, key, memoryDigest);
     return output;
   }
 }
@@ -200,18 +174,21 @@ async function run(
   const controlKey = options.controlKey ?? key;
   active.set(controlKey, control);
   const sessionId =
-    sessionOverride === null ? undefined : (sessionOverride ?? store.session(provider, key));
+    sessionOverride === null
+      ? undefined
+      : (sessionOverride ?? store.session(SESSION_PROVIDER, key));
   try {
-    const { instructions, providerInput, freshFallbackInput, memoryDigest } =
-      await prepareTurnInputs(key, input, options, sessionId, store);
-    await assertProviderAuthenticated(env.AI_PROVIDER);
-    const mcpServers = await getMcpHub().getProviderMcpServers();
-    const onSession = (id: string) => store.saveSession(provider, key, id);
-    const turn = { codex: runCodex, claudecode: runClaude, antigravity: runAntigravity }[
-      env.AI_PROVIDER
-    ];
-    const turnOptions = {
-      input: providerInput,
+    const { instructions, turnInput, freshFallbackInput, memoryDigest } = await prepareTurnInputs(
+      key,
+      input,
+      options,
+      sessionId,
+      store,
+    );
+    const mcpServers = await getMcpHub().getMcpServers();
+    const onSession = (id: string) => store.saveSession(SESSION_PROVIDER, key, id);
+    const turnOptions: TurnOptions = {
+      input: turnInput,
       instructions,
       sessionId,
       signal: control.abort.signal,
@@ -228,7 +205,6 @@ async function run(
       ask: createAskHandler(control, options.onQuestion),
     };
     return await executeTurnWithFallback({
-      turn,
       turnOptions,
       freshFallbackInput,
       sessionId,
@@ -293,16 +269,21 @@ export function refreshConversationContext(
       options.signal?.throwIfAborted();
       if (!result.text.includes(CONTEXT_REFRESH_READY))
         throw new Error("Fresh thread did not confirm the handoff");
-      const id = getStore().session(provider, staged);
+      const id = getStore().session(SESSION_PROVIDER, staged);
       if (!id) throw new Error("Fresh thread was not saved");
-      const stagedHash = getStore().sessionMemoryHash(provider, staged);
-      getStore().saveSession(provider, key, id);
-      if (stagedHash) getStore().saveSessionMemoryHash(provider, key, stagedHash);
-      else if (env.AI_PROVIDER === "antigravity")
-        getStore().saveSessionMemoryHash(provider, key, await computeCoreMemoryDigest());
+      const stagedHash = getStore().sessionMemoryHash(SESSION_PROVIDER, staged);
+      getStore().saveSession(SESSION_PROVIDER, key, id);
+      getStore().saveSessionMemoryHash(
+        SESSION_PROVIDER,
+        key,
+        stagedHash ?? (await computeCoreMemoryDigest()),
+      );
       return handoff;
     } finally {
-      getStore().db.run("DELETE FROM sessions WHERE provider=? AND key=?", [provider, staged]);
+      getStore().db.run("DELETE FROM sessions WHERE provider=? AND key=?", [
+        SESSION_PROVIDER,
+        staged,
+      ]);
     }
   });
 }
