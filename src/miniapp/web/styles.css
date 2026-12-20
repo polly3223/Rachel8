@@ -925,13 +925,3 @@ body {
     padding: 12px 10px 13px;
   }
 }
-
-@media (max-width: 390px) {
-  .meta-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .meta-cell:last-child:nth-child(odd) {
-    grid-column: 1 / -1;
-  }
-}

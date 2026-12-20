@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -629,5 +629,270 @@ describe("createMiniAppServer", () => {
     expect(initialB.status.tasks).toHaveLength(0);
 
     await Promise.all([clientA.close(), clientB.close()]);
+  });
+});
+
+const CSS_ATTR_RE = /\[[^\]]*\]/g;
+const CSS_CLASS_RE = /\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+const CSS_ID_RE = /#([a-zA-Z_-][a-zA-Z0-9_-]*)/g;
+const CSS_VAR_DEF_RE = /(--[a-zA-Z0-9_-]+)\s*:/g;
+const CSS_VAR_USE_RE = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
+const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const HTML_CLASS_ATTR_RE = /\bclass="([^"]+)"/g;
+const HTML_ID_ATTR_RE = /\bid="([^"]+)"/g;
+const CLASS_LIST_LITERAL_RE = /^[a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)*$/;
+const CSS_VAR_LITERAL_RE = /^--[a-zA-Z0-9_-]+$/;
+const WHITESPACE_RE = /\s+/;
+
+interface CssDefinitions {
+  classes: Set<string>;
+  ids: Set<string>;
+  customProperties: Set<string>;
+  usedCustomProperties: Set<string>;
+}
+
+function advanceQuoted(text: string, start: number, allowNewline: boolean): number {
+  const quote = text[start];
+  let idx = start + 1;
+  while (idx < text.length) {
+    const ch = text[idx];
+    if (ch === "\\") {
+      idx += 2;
+      continue;
+    }
+    if (ch === quote) return idx + 1;
+    if (!allowNewline && ch === "\n") return idx;
+    idx += 1;
+  }
+  return idx;
+}
+
+function stripCssCommentsAndStrings(css: string): string {
+  let out = "";
+  let idx = 0;
+  while (idx < css.length) {
+    const ch = css[idx];
+    if (ch === "/" && css[idx + 1] === "*") {
+      const end = css.indexOf("*/", idx + 2);
+      idx = end === -1 ? css.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      idx = advanceQuoted(css, idx, true);
+      out += '""';
+      continue;
+    }
+    out += ch;
+    idx += 1;
+  }
+  return out;
+}
+
+function findBlockEnd(text: string, openBraceIdx: number): number {
+  let depth = 1;
+  let idx = openBraceIdx + 1;
+  while (idx < text.length && depth > 0) {
+    const ch = text[idx];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") depth -= 1;
+    idx += 1;
+  }
+  return idx;
+}
+
+function parseCssRuleBlock(sanitizedCss: string, classes: Set<string>, ids: Set<string>): void {
+  let idx = 0;
+  let prelude = "";
+  while (idx < sanitizedCss.length) {
+    const ch = sanitizedCss[idx];
+    if (ch === "{") {
+      const trimmed = prelude.trim();
+      prelude = "";
+      const endIdx = findBlockEnd(sanitizedCss, idx);
+      const inner = sanitizedCss.slice(idx + 1, endIdx - 1);
+      idx = endIdx;
+      if (trimmed.startsWith("@keyframes")) continue;
+      if (trimmed.startsWith("@")) {
+        parseCssRuleBlock(inner, classes, ids);
+        continue;
+      }
+      const cleanSelector = trimmed.replace(CSS_ATTR_RE, "");
+      for (const match of cleanSelector.matchAll(CSS_CLASS_RE)) {
+        if (match[1]) classes.add(match[1]);
+      }
+      for (const match of cleanSelector.matchAll(CSS_ID_RE)) {
+        if (match[1]) ids.add(match[1]);
+      }
+      if (inner.includes("{")) parseCssRuleBlock(inner, classes, ids);
+      continue;
+    }
+    if (ch === ";") {
+      prelude = "";
+    } else {
+      prelude += ch;
+    }
+    idx += 1;
+  }
+}
+
+function collectCssDefinitions(css: string): CssDefinitions {
+  const sanitized = stripCssCommentsAndStrings(css);
+  const classes = new Set<string>();
+  const ids = new Set<string>();
+  const customProperties = new Set<string>();
+  const usedCustomProperties = new Set<string>();
+
+  for (const match of sanitized.matchAll(CSS_VAR_DEF_RE)) {
+    if (match[1]) customProperties.add(match[1]);
+  }
+  for (const match of sanitized.matchAll(CSS_VAR_USE_RE)) {
+    if (match[1]) usedCustomProperties.add(match[1]);
+  }
+  parseCssRuleBlock(sanitized, classes, ids);
+  return { classes, ids, customProperties, usedCustomProperties };
+}
+
+function extractTsStringLiterals(source: string): string[] {
+  const literals: string[] = [];
+  let idx = 0;
+  while (idx < source.length) {
+    const ch = source[idx];
+    const next = source[idx + 1];
+    if (ch === "/" && next === "/") {
+      const nl = source.indexOf("\n", idx + 2);
+      idx = nl === -1 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = source.indexOf("*/", idx + 2);
+      idx = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const end = advanceQuoted(source, idx, ch === "`");
+      if (end > idx + 1 && source[end - 1] === ch) {
+        literals.push(source.slice(idx + 1, end - 1));
+      }
+      idx = end;
+      continue;
+    }
+    idx += 1;
+  }
+  return literals;
+}
+
+interface CssUsageSets {
+  classes: Set<string>;
+  ids: Set<string>;
+  customProperties: Set<string>;
+}
+
+function addMatches(text: string, pattern: RegExp, target: Set<string>): void {
+  for (const match of text.matchAll(pattern)) {
+    if (match[1]) target.add(match[1]);
+  }
+}
+
+function collectHtmlUsages(html: string, used: CssUsageSets): void {
+  const cleanHtml = html.replace(HTML_COMMENT_RE, "");
+  for (const match of cleanHtml.matchAll(HTML_CLASS_ATTR_RE)) {
+    for (const token of (match[1] ?? "").trim().split(WHITESPACE_RE)) {
+      if (token) used.classes.add(token);
+    }
+  }
+  addMatches(cleanHtml, HTML_ID_ATTR_RE, used.ids);
+  addMatches(cleanHtml, CSS_VAR_USE_RE, used.customProperties);
+}
+
+function collectTsUsages(tsSources: string[], used: CssUsageSets): void {
+  for (const source of tsSources) {
+    for (const literal of extractTsStringLiterals(source)) {
+      if (CSS_VAR_LITERAL_RE.test(literal)) used.customProperties.add(literal);
+      if (CLASS_LIST_LITERAL_RE.test(literal)) {
+        for (const token of literal.split(WHITESPACE_RE)) used.classes.add(token);
+      }
+      addMatches(literal, CSS_VAR_USE_RE, used.customProperties);
+      if (!(literal.includes("<") || literal.includes("{"))) {
+        addMatches(literal, CSS_CLASS_RE, used.classes);
+        addMatches(literal, CSS_ID_RE, used.ids);
+      }
+    }
+  }
+}
+
+function collectUsagesFromSources(
+  html: string,
+  tsSources: string[],
+  cssUsedVars: Set<string>,
+): CssUsageSets {
+  const used: CssUsageSets = {
+    classes: new Set<string>(),
+    ids: new Set<string>(),
+    customProperties: new Set<string>(cssUsedVars),
+  };
+  collectHtmlUsages(html, used);
+  collectTsUsages(tsSources, used);
+  return used;
+}
+
+function findUnusedCssSymbols(
+  css: string,
+  html: string,
+  tsSources: string[],
+): { unusedClasses: string[]; unusedIds: string[]; unusedCustomProperties: string[] } {
+  const defs = collectCssDefinitions(css);
+  const used = collectUsagesFromSources(html, tsSources, defs.usedCustomProperties);
+  return {
+    unusedClasses: [...defs.classes].filter((name) => !used.classes.has(name)).sort(),
+    unusedIds: [...defs.ids].filter((name) => !used.ids.has(name)).sort(),
+    unusedCustomProperties: [...defs.customProperties]
+      .filter((name) => !used.customProperties.has(name))
+      .sort(),
+  };
+}
+
+describe("unused CSS guard", () => {
+  test("fails when unused classes, IDs, or custom properties exist while ignoring comments and hex values", () => {
+    const sampleCss = [
+      "/* .commented-out #ignored-id --ignored-var: 1; */",
+      ":root { --used-var: #deadbe; --ghost-var: #123456; }",
+      ".used-card { color: var(--used-var); transition: opacity 0.35s ease; }",
+      ".ghost-class { opacity: 0.5; }",
+      "#used-root > #ghost-id { display: block; }",
+      "@keyframes spin { 0% { opacity: 0; } 100% { opacity: 1; } }",
+    ].join("\n");
+    const sampleHtml = '<div id="used-root" class="used-card"></div>';
+    const sampleTs = ['// ".ghost-class" #ghost-id --ghost-var', 'const cls = "used-card";'];
+
+    expect(findUnusedCssSymbols(sampleCss, sampleHtml, sampleTs)).toEqual({
+      unusedClasses: ["ghost-class"],
+      unusedIds: ["ghost-id"],
+      unusedCustomProperties: ["--ghost-var"],
+    });
+  });
+
+  test("every CSS class, ID, and custom property in src/miniapp/web/styles.css is actively used", async () => {
+    const webDir = join(import.meta.dir, "web");
+    const entries = await readdir(webDir);
+    const tsFiles = entries.filter((name) => name.endsWith(".ts")).sort();
+    expect(tsFiles.length).toBeGreaterThanOrEqual(6);
+
+    const [css, html, ...tsSources] = await Promise.all([
+      readFile(join(webDir, "styles.css"), "utf8"),
+      readFile(join(webDir, "index.html"), "utf8"),
+      ...tsFiles.map((file) => readFile(join(webDir, file), "utf8")),
+    ]);
+
+    const defs = collectCssDefinitions(css);
+    expect(defs.classes.size).toBeGreaterThan(50);
+    expect(defs.ids.size).toBeGreaterThanOrEqual(2);
+    expect(defs.customProperties.size).toBeGreaterThan(30);
+
+    const unused = findUnusedCssSymbols(css, html, tsSources);
+    expect(unused).toEqual({
+      unusedClasses: [],
+      unusedIds: [],
+      unusedCustomProperties: [],
+    });
   });
 });
