@@ -8,6 +8,7 @@ export interface CanvasControllerOptions {
   isActive: () => boolean;
   getTheme: () => ThemeMode;
   getInitData: () => string;
+  onOpenExternalLink: (url: string) => void;
 }
 
 export interface CanvasController {
@@ -20,13 +21,15 @@ export interface CanvasController {
 const CANVAS_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:;">`;
 const CANVAS_HEIGHT_MSG_TYPE = "rachel-canvas-height";
 const CANVAS_MEASURE_MSG_TYPE = "rachel-canvas-measure";
+const CANVAS_OPEN_LINK_MSG_TYPE = "rachel-canvas-open-link";
 const SEEN_CANVAS_REV_KEY = "rachel-hub:seen-canvas-rev";
-const CANVAS_HEIGHT_SCRIPT = `<script>(()=>{let l=0;const p=()=>{const d=document.documentElement,b=document.body;if(!d||!b||d.clientWidth===0)return;const h=Math.ceil(Math.max(d.offsetHeight,b.offsetHeight,b.scrollHeight));if(h>0&&h!==l){l=h;parent.postMessage({type:"${CANVAS_HEIGHT_MSG_TYPE}",height:h},"*");}};const s=()=>requestAnimationFrame(p);window.addEventListener("load",s);window.addEventListener("resize",s);window.addEventListener("message",(e)=>{if(e.data&&e.data.type==="${CANVAS_MEASURE_MSG_TYPE}"){l=0;s();}});const b=()=>typeof ResizeObserver==="function"&&document.body&&(() =>{const r=new ResizeObserver(s);r.observe(document.documentElement);r.observe(document.body);})();if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",()=>{b();s();},{once:true});}else{b();s();}})();</script>`;
+const CANVAS_HEIGHT_SCRIPT = `<script>(()=>{let l=0;const p=()=>{const d=document.documentElement,b=document.body;if(!d||!b||d.clientWidth===0)return;const h=Math.ceil(Math.max(d.offsetHeight,b.offsetHeight,b.scrollHeight));if(h>0&&h!==l){l=h;parent.postMessage({type:"${CANVAS_HEIGHT_MSG_TYPE}",height:h},"*");}};const s=()=>requestAnimationFrame(p);window.addEventListener("load",s);window.addEventListener("resize",s);window.addEventListener("message",(e)=>{if(e.data&&e.data.type==="${CANVAS_MEASURE_MSG_TYPE}"){l=0;s();}});document.addEventListener("click",(e)=>{const t=e.target;const a=t&&t.closest?t.closest("a[href]"):null;if(!a)return;const u=a.getAttribute("href")||"";if(/^https?:\\/\\//i.test(u)){e.preventDefault();parent.postMessage({type:"${CANVAS_OPEN_LINK_MSG_TYPE}",url:u},"*");}});const b=()=>typeof ResizeObserver==="function"&&document.body&&(() =>{const r=new ResizeObserver(s);r.observe(document.documentElement);r.observe(document.body);})();if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",()=>{b();s();},{once:true});}else{b();s();}})();</script>`;
 const HTML_OPEN_TAG_RE = /<html\b([^>]*)>/i;
 const HEAD_OPEN_TAG_RE = /<head\b[^>]*>/i;
 const BODY_CLOSE_TAG_RE = /<\/body>/i;
 const HTML_CLOSE_TAG_RE = /<\/html>/i;
 const DATA_THEME_ATTR_RE = /\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
 
 function readSeenCanvasRevision(): string | null {
   try {
@@ -56,7 +59,7 @@ function appendCanvasScript(doc: string): string {
 }
 
 function buildCanvasSrcdoc(rawHtml: string, theme: ThemeMode): string {
-  const headInjection = `${CANVAS_CSP_META}<meta name="color-scheme" content="${theme}"><style>:root{color-scheme:${theme};}html,body{height:auto;min-height:0;overflow:hidden;}</style>`;
+  const headInjection = `${CANVAS_CSP_META}<meta name="color-scheme" content="${theme}"><style>:root{color-scheme:${theme};}html,body{height:auto;min-height:0;overflow:hidden;touch-action:pan-y;overscroll-behavior:none;}</style>`;
   if (!HTML_OPEN_TAG_RE.test(rawHtml)) {
     return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${headInjection}</head><body>${rawHtml}${CANVAS_HEIGHT_SCRIPT}</body></html>`;
   }
@@ -101,8 +104,14 @@ export function createCanvasController(options: CanvasControllerOptions): Canvas
 
   window.addEventListener("message", (event) => {
     if (event.source !== canvasFrame.contentWindow || event.origin !== "null") return;
-    const payload = event.data as { type?: unknown; height?: unknown } | null;
+    const payload = event.data as { type?: unknown; height?: unknown; url?: unknown } | null;
     if (!payload || typeof payload !== "object") return;
+    if (payload.type === CANVAS_OPEN_LINK_MSG_TYPE) {
+      if (typeof payload.url === "string" && SAFE_EXTERNAL_URL_RE.test(payload.url)) {
+        options.onOpenExternalLink(payload.url);
+      }
+      return;
+    }
     if (payload.type !== CANVAS_HEIGHT_MSG_TYPE) return;
     if (typeof payload.height !== "number" || !Number.isFinite(payload.height)) return;
     const clamped = Math.max(320, Math.min(20_000, Math.ceil(payload.height)));

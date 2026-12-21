@@ -9,6 +9,7 @@ import {
   hapticSuccess,
   initTheme,
   lockNativeViewportZoom,
+  openExternalLink,
 } from "./theme.ts";
 import { createTodosController } from "./todos.ts";
 
@@ -71,6 +72,7 @@ const canvas = createCanvasController({
   isActive: () => activeTab === "canvas",
   getTheme: getCurrentTheme,
   getInitData: getTelegramInitData,
+  onOpenExternalLink: openExternalLink,
 });
 
 const status = createStatusController({

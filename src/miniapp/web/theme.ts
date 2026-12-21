@@ -5,6 +5,8 @@ interface TelegramWebApp {
   colorScheme?: ThemeMode;
   ready(): void;
   expand(): void;
+  disableVerticalSwipes?(): void;
+  openLink?(url: string, options?: { try_instant_view?: boolean }): void;
   setBackgroundColor?(color: string): void;
   setHeaderColor?(color: string): void;
   setBottomBarColor?(color: string): void;
@@ -108,11 +110,36 @@ function applyTelegramChrome(tg: TelegramWebApp, onThemeChange: (theme: ThemeMod
   onThemeChange(getCurrentTheme());
 }
 
+export function openExternalLink(rawUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+  const tg = getWebApp();
+  if (tg?.openLink) {
+    try {
+      tg.openLink(parsed.href);
+      return;
+    } catch {
+      /* Fallback to browser window.open on unsupported Telegram clients. */
+    }
+  }
+  window.open(parsed.href, "_blank", "noopener,noreferrer");
+}
+
 export function initTheme(onThemeChange: (theme: ThemeMode) => void): void {
   const tg = getWebApp();
   if (tg) {
     tg.ready();
     tg.expand();
+    try {
+      tg.disableVerticalSwipes?.();
+    } catch {
+      /* Unsupported Telegram client version. */
+    }
     const sync = () => applyTelegramChrome(tg, onThemeChange);
     sync();
     tg.onEvent?.("themeChanged", sync);
