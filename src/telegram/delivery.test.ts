@@ -3,7 +3,7 @@ import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { GrammyError } from "grammy";
 import type { Message } from "grammy/types";
 
-import { sendChunks, sendText, telegram } from "./delivery.ts";
+import { sanitizeRichMarkdown, sendChunks, sendText, telegram } from "./delivery.ts";
 
 const sent = spyOn(telegram, "sendMessage");
 const rich = spyOn(telegram, "sendRichMessage");
@@ -89,4 +89,42 @@ test("plain notifications still split at 4096 and empty responses send nothing",
   expect(sent.mock.calls.map((call) => call[1].length)).toEqual([4096, 904]);
   await sendChunks(1, "No response needed.");
   expect(rich).not.toHaveBeenCalled();
+});
+
+test("sanitizeRichMarkdown escapes currency dollars without touching code or LaTeX math", () => {
+  expect(
+    sanitizeRichMarkdown(
+      "rchl.cc ~$8/anno; r8.win ~$5/anno; ($5,30) e ($8,00); $5-$10; already \\$20; `$30`",
+    ),
+  ).toBe(
+    "rchl.cc ~\\$8/anno; r8.win ~\\$5/anno; (\\$5,30) e (\\$8,00); \\$5-\\$10; already \\$20; `$30`",
+  );
+  expect(sanitizeRichMarkdown("Formula $E = mc^2$, $10^6$, and $$\\sum_{i=1}^n i$$")).toBe(
+    "Formula $E = mc^2$, $10^6$, and $$\\sum_{i=1}^n i$$",
+  );
+  expect(sanitizeRichMarkdown("```sh\necho $10 $20\n```\nTotal $1,250.20")).toBe(
+    "```sh\necho $10 $20\n```\nTotal \\$1,250.20",
+  );
+  expect(sanitizeRichMarkdown("Name **`*`**, italic *`a_b`*, and _`c_d`_")).toBe(
+    "Name `*`, italic `a_b`, and `c_d`",
+  );
+});
+
+test("invalid Telegram button 400 falls back to a plain rich paragraph", async () => {
+  const text = '<tg-button-row><tg-button copy_text="1.2.3.4">Copy</tg-button></tg-button-row>';
+  rich.mockRejectedValueOnce(
+    new GrammyError(
+      "invalid button",
+      {
+        ok: false,
+        error_code: 400,
+        description: "Bad Request: BUTTON_URL_INVALID",
+      },
+      "sendRichMessage",
+      {},
+    ),
+  );
+  expect(await sendText(1, text)).toBe(2);
+  expect(rich).toHaveBeenCalledTimes(2);
+  expect(rich.mock.calls[1]).toEqual([1, { blocks: [{ type: "paragraph", text }] }]);
 });

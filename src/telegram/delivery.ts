@@ -7,7 +7,13 @@ import { splitTelegramMessage, TELEGRAM_MESSAGE_LIMIT } from "./message-chunks.t
 
 const NO_RESPONSE_RE = /^(?:no response (?:requested|needed)\.?\s*)?$/i;
 const RICH_FORMAT_ERROR_RE =
-  /parse|can't find end|rich.message|too many (?:blocks|columns)|nesting/i;
+  /parse|can't find end|rich.message|too many (?:blocks|columns)|nesting|button_|entity|markdown/i;
+const FENCED_CODE_RE =
+  /(^```[^\n]*\n[\s\S]*?(?:\n```[ \t]*(?=\n|$)|(?![\s\S]))|^~~~[^\n]*\n[\s\S]*?(?:\n~~~[ \t]*(?=\n|$)|(?![\s\S])))/gm;
+const INLINE_PROTECTED_RE = /(\$\$[\s\S]*?\$\$|`+[^`\n]+`+)/g;
+const WRAPPED_CODE_RE =
+  /\*\*(`+[^`\n]+`+)\*\*|(?<!\*)\*(`+[^`\n]+`+)\*(?!\*)|(?<!\w)_(`+[^`\n]+`+)_(?!\w)/g;
+const CURRENCY_DOLLAR_RE = /(?<![\\$])\$(?=\d(?![0-9.,]*[\^_=<>\\]))/g;
 const GIF_EXT_RE = /\.gif$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g)$/i;
 const VIDEO_EXT_RE = /\.(mp4|mov)$/i;
@@ -17,10 +23,26 @@ const AUDIO_EXT_RE = /\.(mp3|m4a)$/i;
 export const telegram = new Api(env.TELEGRAM_BOT_TOKEN);
 export const shouldSend = (text: string) => !NO_RESPONSE_RE.test(text.trim());
 
+function sanitizeProse(text: string): string {
+  const unwrapped = text.replace(WRAPPED_CODE_RE, "$1$2$3");
+  return unwrapped
+    .split(INLINE_PROTECTED_RE)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(CURRENCY_DOLLAR_RE, "\\$$")))
+    .join("");
+}
+
+export function sanitizeRichMarkdown(text: string): string {
+  return text
+    .split(FENCED_CODE_RE)
+    .map((part, i) => (i % 2 === 1 ? part : sanitizeProse(part)))
+    .join("");
+}
+
 export async function sendText(chat: number, text: string, markdown = true): Promise<number> {
   if (!markdown) return (await telegram.sendMessage(chat, text)).message_id;
   try {
-    return (await telegram.sendRichMessage(chat, { markdown: text })).message_id;
+    return (await telegram.sendRichMessage(chat, { markdown: sanitizeRichMarkdown(text) }))
+      .message_id;
   } catch (error) {
     if (
       !(error instanceof GrammyError) ||
