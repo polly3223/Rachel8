@@ -21,15 +21,19 @@ export interface RunSummary {
   workerId: number | null;
 }
 
-export interface WorkerSummary {
-  id: number;
-  name: string;
+export interface RunningItem {
+  id: string;
+  kind: "chat" | "task" | "worker";
+  runId: number;
+  label: string;
   state: string;
   activity: string;
-  turns: number;
-  maxTurns: number;
+  createdAt: number;
+  startedAt: number | null;
+  workerId: number | null;
+  turns: number | null;
+  maxTurns: number | null;
   stopped: boolean;
-  reviewState: string | null;
 }
 
 export interface TaskSummary {
@@ -101,11 +105,11 @@ export interface HubStatus {
   provider: "antigravity";
   model: string;
   effort: string;
+  voiceReplies: boolean;
   antigravityQuota: AntigravityQuotaStatus | null;
   voice: VoiceStatus;
-  activeRuns: RunSummary[];
+  running: RunningItem[];
   recentRuns: RunSummary[];
-  workers: WorkerSummary[];
   tasks: TaskSummary[];
   connectors: ConnectorSummary[];
 }

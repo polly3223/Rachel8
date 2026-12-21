@@ -4,10 +4,10 @@ import type {
   AntigravityQuotaStatus,
   ConnectorSummary,
   HubSnapshot,
+  RunningItem,
   RunSummary,
   TaskSummary,
   VoiceStatus,
-  WorkerSummary,
 } from "../types.ts";
 import {
   bindDisclosure,
@@ -27,6 +27,7 @@ export interface StatusControllerOptions {
   tabCount: HTMLSpanElement;
   isActive: () => boolean;
   onDisclosureToggle: () => void;
+  getInitData: () => string;
 }
 
 export interface StatusController {
@@ -142,30 +143,81 @@ function createStatusRow(title: string, subtitle: string, badge: StatusBadge): H
   return li;
 }
 
-function renderRunItem(run: RunSummary): HTMLLIElement {
-  const prefix = run.workerId
-    ? `Worker #${run.workerId}`
-    : run.kind === "telegram"
-      ? "Chat"
-      : "Task";
-  const timeText = run.startedAt
-    ? `started ${formatClock(run.startedAt)}`
-    : `created ${formatClock(run.createdAt)}`;
-  return createStatusRow(
-    `${prefix} #${run.id}`,
-    `${run.activity} (${timeText})`,
-    stateBadge(run.state),
-  );
+function formatRunTiming(item: RunningItem): string {
+  if (item.startedAt) return `started ${formatClock(item.startedAt)}`;
+  if (item.createdAt) return `created ${formatClock(item.createdAt)}`;
+  return "";
 }
 
-function renderWorkerItem(worker: WorkerSummary): HTMLLIElement {
+function formatRunningSubtitle(item: RunningItem): string {
+  const timing = formatRunTiming(item);
+  const activityText = item.activity
+    ? timing
+      ? `${item.activity} (${timing})`
+      : item.activity
+    : timing;
+  const parts: string[] = [];
+  if (item.kind === "worker") {
+    parts.push("Worker");
+    if (item.turns !== null && item.maxTurns !== null) {
+      parts.push(`turns ${item.turns}/${item.maxTurns}`);
+    }
+  } else if (item.kind === "task" && !item.label.startsWith("Task #")) {
+    parts.push("Task");
+  }
+  if (activityText) parts.push(activityText);
+  return parts.join(" · ");
+}
+
+function renderRunningItem(item: RunningItem): HTMLLIElement {
   const badge: StatusBadge =
-    worker.stopped && worker.state !== "succeeded"
+    item.kind === "worker" && item.stopped && item.state !== "succeeded"
       ? { label: "Stopped", tone: "neutral" }
-      : stateBadge(worker.state);
-  const parts = [`turns ${worker.turns}/${worker.maxTurns}`];
-  if (worker.activity && worker.activity !== worker.state) parts.push(worker.activity);
-  return createStatusRow(worker.name, parts.join(" · "), badge);
+      : stateBadge(item.state);
+  return createStatusRow(item.label, formatRunningSubtitle(item), badge);
+}
+
+function buildSucceededRecentKeys(recentRuns: RunSummary[]): Set<string> {
+  const keys = new Set<string>();
+  for (const run of recentRuns) {
+    if (run.state !== "succeeded") continue;
+    keys.add(`run:${run.id}`);
+    if (run.workerId !== null) keys.add(`worker:${run.workerId}`);
+  }
+  return keys;
+}
+
+async function persistVoiceReplies(initData: string, enabled: boolean): Promise<boolean> {
+  if (!initData) {
+    throw new Error("Open Rachel Hub from Telegram to change settings.");
+  }
+  const response = await fetch("/api/voice-replies", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Telegram-Init-Data": initData,
+    },
+    body: JSON.stringify({ enabled }),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    let message = `Could not save setting (HTTP ${response.status}).`;
+    try {
+      const payload = (await response.json()) as { error?: unknown };
+      if (typeof payload.error === "string" && payload.error.trim()) {
+        message = payload.error.trim();
+      }
+    } catch {
+      /* Fallback to HTTP status message. */
+    }
+    throw new Error(message);
+  }
+  try {
+    const payload = (await response.json()) as { voiceReplies?: unknown };
+    return typeof payload.voiceReplies === "boolean" ? payload.voiceReplies : enabled;
+  } catch {
+    return enabled;
+  }
 }
 
 function renderTaskItem(task: TaskSummary): HTMLLIElement {
@@ -309,10 +361,11 @@ export function createStatusController(options: StatusControllerOptions): Status
   const voiceGrid = byId<HTMLDivElement>("voice-grid");
   const voiceQuotaList = byId<HTMLDivElement>("voice-quota-list");
   const voiceQuotaEmpty = byId<HTMLParagraphElement>("voice-quota-empty");
-  const activeCount = byId<HTMLSpanElement>("active-count");
-  const activeList = byId<HTMLUListElement>("active-list");
-  const workersCount = byId<HTMLSpanElement>("workers-count");
-  const workersList = byId<HTMLUListElement>("workers-list");
+  const voiceRepliesRow = byId<HTMLDivElement>("voice-replies-row");
+  const voiceRepliesSwitch = byId<HTMLButtonElement>("voice-replies-switch");
+  const voiceRepliesError = byId<HTMLParagraphElement>("voice-replies-error");
+  const runningCount = byId<HTMLSpanElement>("running-count");
+  const runningList = byId<HTMLUListElement>("running-list");
   const tasksCount = byId<HTMLSpanElement>("tasks-count");
   const tasksList = byId<HTMLUListElement>("tasks-list");
   const connectorsCount = byId<HTMLSpanElement>("connectors-count");
@@ -329,11 +382,75 @@ export function createStatusController(options: StatusControllerOptions): Status
   const lastVoiceCells = new Map<string, string>();
   let lastAntigravityKey = "";
   let lastVoiceKey = "";
-  let lastActiveJson = "";
-  let lastWorkersJson = "";
+  let lastRunningJson = "";
   let lastTasksJson = "";
   let lastConnectorsJson = "";
   let lastRecentJson = "";
+  let serverVoiceReplies = false;
+  let hasServerVoiceReplies = false;
+  let voiceRepliesSaving = false;
+
+  function setVoiceRepliesError(message: string | null): void {
+    if (!message) {
+      voiceRepliesError.hidden = true;
+      voiceRepliesError.textContent = "";
+      voiceRepliesSwitch.setAttribute("aria-describedby", "voice-replies-hint");
+      return;
+    }
+    voiceRepliesError.hidden = false;
+    voiceRepliesError.textContent = message;
+    voiceRepliesSwitch.setAttribute("aria-describedby", "voice-replies-hint voice-replies-error");
+  }
+
+  function applyVoiceRepliesChecked(enabled: boolean): void {
+    voiceRepliesSwitch.setAttribute("aria-checked", String(enabled));
+  }
+
+  voiceRepliesSwitch.addEventListener("click", () => {
+    if (voiceRepliesSaving) return;
+    const nextEnabled = voiceRepliesSwitch.getAttribute("aria-checked") !== "true";
+    voiceRepliesSaving = true;
+    setVoiceRepliesError(null);
+    applyVoiceRepliesChecked(nextEnabled);
+    voiceRepliesSwitch.setAttribute("aria-disabled", "true");
+    voiceRepliesSwitch.setAttribute("aria-busy", "true");
+    options.onDisclosureToggle();
+
+    persistVoiceReplies(options.getInitData(), nextEnabled)
+      .then((confirmed) => {
+        serverVoiceReplies = confirmed;
+        hasServerVoiceReplies = true;
+        applyVoiceRepliesChecked(confirmed);
+      })
+      .catch((error: unknown) => {
+        applyVoiceRepliesChecked(serverVoiceReplies);
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not update voice replies. Try again.";
+        setVoiceRepliesError(message);
+      })
+      .finally(() => {
+        voiceRepliesSaving = false;
+        voiceRepliesSwitch.removeAttribute("aria-disabled");
+        voiceRepliesSwitch.removeAttribute("aria-busy");
+      });
+  });
+
+  function syncVoiceRepliesToggle(voiceReplies: boolean, isLiveUpdate: boolean): boolean {
+    const changed = hasServerVoiceReplies && serverVoiceReplies !== voiceReplies;
+    serverVoiceReplies = voiceReplies;
+    hasServerVoiceReplies = true;
+    if (voiceRepliesSaving) return false;
+    const currentUi = voiceRepliesSwitch.getAttribute("aria-checked") === "true";
+    applyVoiceRepliesChecked(voiceReplies);
+    if (changed) setVoiceRepliesError(null);
+    if (isLiveUpdate && changed && currentUi !== voiceReplies) {
+      triggerFlash(voiceRepliesRow);
+      return true;
+    }
+    return false;
+  }
 
   function renderEngineQuotaSection(
     model: string,
@@ -418,52 +535,25 @@ export function createStatusController(options: StatusControllerOptions): Status
     connectedCount: number,
     isLiveUpdate: boolean,
   ): Promise<boolean>[] {
-    const succeededRecentRunIds = new Set(
-      status.recentRuns.filter((run) => run.state === "succeeded").map((run) => String(run.id)),
-    );
-    const succeededRecentWorkerIds = new Set(
-      status.recentRuns
-        .filter((run) => run.state === "succeeded" && run.workerId !== null)
-        .map((run) => String(run.workerId)),
-    );
+    const succeededRecentKeys = buildSucceededRecentKeys(status.recentRuns);
     const jobs: Promise<boolean>[] = [];
 
-    const activeJson = JSON.stringify(status.activeRuns);
-    if (activeJson !== lastActiveJson) {
-      lastActiveJson = activeJson;
-      syncCountLabel(activeCount, String(status.activeRuns.length), isLiveUpdate);
+    const runningJson = JSON.stringify(status.running);
+    if (runningJson !== lastRunningJson) {
+      lastRunningJson = runningJson;
+      syncCountLabel(runningCount, String(status.running.length), isLiveUpdate);
       jobs.push(
         reconcileKeyedList({
-          list: activeList,
-          items: status.activeRuns.map((run) => ({
-            key: String(run.id),
-            hash: `${run.state}|${run.activity}|${run.startedAt ?? ""}`,
-            data: run,
+          list: runningList,
+          items: status.running.map((item) => ({
+            key: item.id,
+            hash: `${item.label}|${item.state}|${item.activity}|${item.turns ?? ""}/${item.maxTurns ?? ""}|${item.startedAt ?? ""}|${item.stopped}`,
+            data: item,
           })),
-          emptyText: "No active runs right now",
+          emptyText: "Nothing running right now",
           isLiveUpdate,
-          createRow: renderRunItem,
-          exitClass: (key) => (succeededRecentRunIds.has(key) ? "live-exit-done" : "live-exit"),
-        }).then((res) => res.changed),
-      );
-    }
-
-    const workersJson = JSON.stringify(status.workers);
-    if (workersJson !== lastWorkersJson) {
-      lastWorkersJson = workersJson;
-      syncCountLabel(workersCount, String(status.workers.length), isLiveUpdate);
-      jobs.push(
-        reconcileKeyedList({
-          list: workersList,
-          items: status.workers.map((worker) => ({
-            key: String(worker.id),
-            hash: `${worker.name}|${worker.state}|${worker.activity}|${worker.turns}/${worker.maxTurns}|${worker.stopped}`,
-            data: worker,
-          })),
-          emptyText: "No active workers right now",
-          isLiveUpdate,
-          createRow: renderWorkerItem,
-          exitClass: (key) => (succeededRecentWorkerIds.has(key) ? "live-exit-done" : "live-exit"),
+          createRow: renderRunningItem,
+          exitClass: (key) => (succeededRecentKeys.has(key) ? "live-exit-done" : "live-exit"),
         }).then((res) => res.changed),
       );
     }
@@ -547,9 +637,9 @@ export function createStatusController(options: StatusControllerOptions): Status
     statusLoading.hidden = true;
     statusContent.hidden = false;
 
-    const activeTotal = status.activeRuns.length;
-    options.tabCount.hidden = activeTotal === 0;
-    if (activeTotal > 0) options.tabCount.textContent = String(activeTotal);
+    const runningTotal = status.running.length;
+    options.tabCount.hidden = runningTotal === 0;
+    if (runningTotal > 0) options.tabCount.textContent = String(runningTotal);
 
     let anyChanged = false;
     const connectedCount = status.connectors.filter((item) => item.state === "connected").length;
@@ -563,6 +653,7 @@ export function createStatusController(options: StatusControllerOptions): Status
       anyChanged = true;
     }
     if (renderVoiceSection(status.voice, isLiveUpdate)) anyChanged = true;
+    if (syncVoiceRepliesToggle(status.voiceReplies, isLiveUpdate)) anyChanged = true;
 
     const jobs = enqueueStatusListJobs(status, connectedCount, isLiveUpdate);
     const recentJob = enqueueRecentRunsJob(status.recentRuns, isLiveUpdate);

@@ -6,7 +6,12 @@ import { join } from "node:path";
 
 import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import { saveFlusoCredentials, upsertConnector } from "../lib/mcp-store.ts";
-import { setReasoningEffort } from "../lib/reasoning-effort.ts";
+import {
+  getReasoningEffort,
+  getVoiceReplies,
+  setReasoningEffort,
+  setVoiceReplies,
+} from "../lib/reasoning-effort.ts";
 import { WorkStore } from "../lib/work-store.ts";
 import { manageWorker } from "../lib/workers.ts";
 import { verifyTelegramInitData } from "./auth.ts";
@@ -295,6 +300,166 @@ describe("getHubSnapshot Antigravity quota & fingerprint stability", () => {
       readAntigravityQuota,
     });
     expect(agyChanged.fingerprint).not.toBe(agyOne.fingerprint);
+
+    await setVoiceReplies(dir, true);
+    const voiceOn = await getHubSnapshot({
+      todosPath,
+      sharedDir: dir,
+      store,
+      ownerId: OWNER_ID,
+      model: "gemini-4-neon",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota,
+    });
+    expect(voiceOn.snapshot.status.voiceReplies).toBe(true);
+    expect(voiceOn.fingerprint).not.toBe(agyChanged.fingerprint);
+  });
+
+  test("deduplicates active workers against their runs in unified Running Now alongside chat and scheduled runs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-snapshot-running-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    // 1. Active direct chat run
+    const chief = store.enqueue("telegram", String(OWNER_ID), { messages: [] });
+    store.claim("telegram");
+    store.progress(chief.id, "Answering owner");
+
+    // 2. Finished worker (must NOT appear in running); finish its queued review turn too
+    manageWorker(store, chief.id, {
+      action: "start",
+      name: "finished-worker",
+      prompt: "Already done",
+      maxTurns: 3,
+    });
+    const finishedRun = store.claim("task");
+    if (!finishedRun) throw new Error("Expected finished worker run");
+    store.finish(finishedRun.id, "succeeded", { text: "Done" });
+    const queuedReview = store.db
+      .query("SELECT id FROM runs WHERE kind='telegram' AND state='queued' LIMIT 1")
+      .get() as { id: number } | null;
+    if (queuedReview) store.finish(queuedReview.id, "succeeded", { text: "Reviewed" });
+
+    // 3. Single-turn running worker (must appear ONCE with readable name, turns 1/6, startedAt)
+    const landingWorkerHandle = manageWorker(store, chief.id, {
+      action: "start",
+      name: "rchl-landing-20261221",
+      prompt: "Build landing page",
+      maxTurns: 6,
+    }) as { id: number };
+    const landingRun = store.claim("task");
+    if (!landingRun) throw new Error("Expected active landing worker run");
+    store.progress(landingRun.id, "Building landing page");
+
+    // 4. Running worker WITH an additional pending follow-up run (must STILL appear ONCE)
+    const steeredWorkerHandle = manageWorker(store, chief.id, {
+      action: "start",
+      name: "followup-worker",
+      prompt: "Run checks",
+      maxTurns: 4,
+    }) as { id: number };
+    const steeredRun = store.claim("task");
+    if (!steeredRun) throw new Error("Expected active steered worker run");
+    store.progress(steeredRun.id, "Running checks");
+    manageWorker(store, chief.id, {
+      action: "message",
+      id: steeredWorkerHandle.id,
+      requestId: "followup-1",
+      message: "Also polish mobile spacing",
+    });
+
+    // 5. Running scheduled task (non-worker task run, must appear ONCE with task name)
+    const scheduledTask = store.add(
+      "morning-digest",
+      "agent",
+      { prompt: "Summarize updates", context: "digest" },
+      { delayMs: 1 },
+    );
+    store.due(Date.now() + 10_000);
+    const claimedScheduled = store.db
+      .query("SELECT id FROM runs WHERE task_id = ? AND state = 'queued' LIMIT 1")
+      .get(scheduledTask.id) as { id: number } | null;
+    if (!claimedScheduled) throw new Error("Expected due scheduled task run");
+    store.db.run(
+      "UPDATE runs SET state='running', started_at=?, activity='Checking inbox' WHERE id=?",
+      [Date.now(), claimedScheduled.id],
+    );
+
+    const { snapshot } = await getHubSnapshot({
+      todosPath,
+      sharedDir: dir,
+      store,
+      ownerId: OWNER_ID,
+      model: "gemini-4-neon",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota: () => Promise.resolve(null),
+    });
+
+    // Exactly 4 deduplicated running items: scheduled task + 1-turn worker + chat + multi-run worker
+    expect(snapshot.status.running).toHaveLength(4);
+    expect(snapshot.status.running.map((item) => item.label)).toEqual([
+      "morning-digest",
+      "rchl-landing-20261221",
+      `Chat #${chief.id}`,
+      "followup-worker",
+    ]);
+
+    const landingWorker = snapshot.status.running.find(
+      (item) => item.label === "rchl-landing-20261221",
+    );
+    expect(landingWorker).toMatchObject({
+      id: `worker:${landingWorkerHandle.id}`,
+      kind: "worker",
+      runId: landingRun.id,
+      workerId: landingWorkerHandle.id,
+      state: "running",
+      activity: "Building landing page",
+      turns: 1,
+      maxTurns: 6,
+      stopped: false,
+    });
+    expect(landingWorker?.startedAt).not.toBeNull();
+
+    const steeredWorker = snapshot.status.running.find((item) => item.label === "followup-worker");
+    expect(steeredWorker).toMatchObject({
+      id: `worker:${steeredWorkerHandle.id}`,
+      kind: "worker",
+      workerId: steeredWorkerHandle.id,
+      turns: 2,
+      maxTurns: 4,
+      stopped: false,
+    });
+
+    const chatItem = snapshot.status.running.find((item) => item.kind === "chat");
+    expect(chatItem).toMatchObject({
+      id: `run:${chief.id}`,
+      label: `Chat #${chief.id}`,
+      state: "running",
+      activity: "Answering owner",
+      workerId: null,
+    });
+    expect(chatItem?.startedAt).not.toBeNull();
+
+    const taskItem = snapshot.status.running.find((item) => item.kind === "task");
+    expect(taskItem).toMatchObject({
+      id: `run:${claimedScheduled.id}`,
+      label: "morning-digest",
+      state: "running",
+      activity: "Checking inbox",
+      workerId: null,
+    });
+
+    // Verify zero duplicate worker entries or raw "Worker #" duplicates leak into running
+    expect(
+      snapshot.status.running.filter((item) => item.workerId === landingWorkerHandle.id),
+    ).toHaveLength(1);
+    expect(
+      snapshot.status.running.filter((item) => item.workerId === steeredWorkerHandle.id),
+    ).toHaveLength(1);
+    expect(snapshot.status.running.some((item) => item.label.startsWith("Worker #"))).toBe(false);
+    expect(snapshot.status.running.some((item) => item.label === "finished-worker")).toBe(false);
   });
 });
 
@@ -414,6 +579,12 @@ describe("createMiniAppServer", () => {
     expect(htmlText).toContain("engine-quota");
     expect(htmlText).toContain("voice-card");
     expect(htmlText).toContain("voice-quota");
+    expect(htmlText).toContain("voice-replies-switch");
+    expect(htmlText).toContain('role="switch"');
+    expect(htmlText).toContain("Running Now");
+    expect(htmlText).toContain("running-list");
+    expect(htmlText).not.toContain("active-list");
+    expect(htmlText).not.toContain("workers-list");
     expect(htmlText).not.toContain("antigravity-card");
     expect(htmlText).not.toContain("effort-pill");
     expect(htmlText).not.toContain("voice-pill");
@@ -439,6 +610,7 @@ describe("createMiniAppServer", () => {
     const jsText = await jsRes.text();
     expect(jsText).toContain("/api/events");
     expect(jsText).toContain("/api/canvas");
+    expect(jsText).toContain("/api/voice-replies");
     expect(jsText).toContain("gesturestart");
     expect(jsText).toContain("live-exit-done");
     expect(jsText).toContain("pageshow");
@@ -479,6 +651,7 @@ describe("createMiniAppServer", () => {
     expect(snapshot.todos.openCount).toBe(1);
     expect(snapshot.canvas).toBeNull();
     expect(snapshot.status.effort).toBe("xhigh");
+    expect(snapshot.status.voiceReplies).toBe(false);
     expect(snapshot.status.provider).toBe("antigravity");
     expect(firstGroup?.name).toBe("Gemini Models");
     expect(firstGroup?.buckets[1]?.remainingPercent).toBe(84.9);
@@ -486,9 +659,64 @@ describe("createMiniAppServer", () => {
     expect(snapshot.status.voice.model).toBe("eleven_v4_turbo");
     expect(snapshot.status.voice.quota).toMatchObject({ used: 42_000, remaining: 158_000 });
     expect(snapshot.status.tasks.map((task) => task.name)).toEqual(["morning-check"]);
-    expect(snapshot.status.workers.map((worker) => worker.name)).toEqual(["live-worker"]);
+    expect(snapshot.status.running.filter((item) => item.kind === "worker")).toHaveLength(1);
+    expect(
+      snapshot.status.running.filter((item) => item.kind === "worker").map((item) => item.label),
+    ).toEqual(["live-worker"]);
+    expect(snapshot.status.running.some((item) => item.label === `Chat #${chief.id}`)).toBe(true);
+    expect(snapshot.status.running.some((item) => item.label.startsWith("Worker #"))).toBe(false);
     const flusoConnector = snapshot.status.connectors.find((item) => item.name === "fluso");
     expect(flusoConnector).toMatchObject({ state: "connected", detail: "Active token" });
+
+    // Verify POST /api/voice-replies auth & validation guards
+    expect(
+      (
+        await fetch(`${base}/api/voice-replies`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${base}/api/voice-replies`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Telegram-Init-Data": signInitData(999999),
+          },
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(`${base}/api/voice-replies`, {
+          method: "POST",
+          headers: { ...validHeader, "Content-Type": "application/json" },
+          body: "{not-json",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${base}/api/voice-replies`, {
+          method: "POST",
+          headers: { ...validHeader, "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: "yes" }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${base}/api/voice-replies`, {
+          method: "POST",
+          headers: { ...validHeader, "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(400);
 
     const emptyCanvasRes = await fetch(`${base}/api/canvas`, { headers: validHeader });
     expect(emptyCanvasRes.status).toBe(200);
@@ -525,6 +753,32 @@ describe("createMiniAppServer", () => {
     mockAgy5hRemaining = 61.2;
     const fourthEvent = await sseClient.nextEvent();
     expect(fourthEvent.status.antigravityQuota?.groups[0]?.buckets[1]?.remainingPercent).toBe(61.2);
+
+    // Toggle voiceReplies ON via POST /api/voice-replies -> persists without clobbering effort & broadcasts via SSE
+    const enableRes = await fetch(`${base}/api/voice-replies`, {
+      method: "POST",
+      headers: { ...validHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect(await enableRes.json()).toEqual({ voiceReplies: true });
+    const fifthEvent = await sseClient.nextEvent();
+    expect(fifthEvent.status.voiceReplies).toBe(true);
+    expect(fifthEvent.status.effort).toBe("xhigh");
+    expect(await getVoiceReplies(dir)).toBe(true);
+    expect(await getReasoningEffort(dir)).toBe("xhigh");
+
+    // Toggle voiceReplies back OFF via POST /api/voice-replies
+    const disableRes = await fetch(`${base}/api/voice-replies`, {
+      method: "POST",
+      headers: { ...validHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disableRes.status).toBe(200);
+    expect(await disableRes.json()).toEqual({ voiceReplies: false });
+    const sixthEvent = await sseClient.nextEvent();
+    expect(sixthEvent.status.voiceReplies).toBe(false);
+    expect(await getVoiceReplies(dir)).toBe(false);
 
     await sseClient.close();
   });

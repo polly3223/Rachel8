@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
 import { logger } from "./logger.ts";
+import { getVoiceReplies } from "./reasoning-effort.ts";
 import { ensureMemoryIndexSchema } from "./work-store.ts";
 import { workerBoard } from "./workers.ts";
 
@@ -59,6 +60,8 @@ const CORE_STYLE_HEADING_RE = /\b(?:global|baseline|core|rules?|anti-?patterns?)
 const CONTEXT_TERM_RE = /[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)*/gu;
 const NO_RESPONSE_REPORT_RE = /^no response (?:requested|needed)\.?$/i;
 const NUMERIC_CHAT_KEY_RE = /^-?\d+$/;
+const VOICE_REPLIES_PREFERENCE_NOTE =
+  'Voice replies preference: ON (Rachel Hub). Prefer replying with a calm, natural voice note via rachel_speak by default in the owner\'s language (plain spoken prose, no Markdown or raw code slugs). Pair concise Markdown text only when links, tables, code, or drafts help; otherwise end your text response with "No response needed.". Switch back to text if the owner asks for text.';
 
 const GENERIC_TOPIC_ALIASES = new Set([
   "audio",
@@ -736,10 +739,13 @@ export async function buildTurnContext(
     }
   }
 
+  const isDirectOwnerChat = NUMERIC_CHAT_KEY_RE.test(key) && key !== "-1";
+  const voiceReplies = isDirectOwnerChat ? await getVoiceReplies(env.SHARED_FOLDER_PATH) : false;
   const reports = recentBackgroundReports(key);
-  const workers = NUMERIC_CHAT_KEY_RE.test(key) && key !== "-1" ? selectPromptWorkers(key) : null;
+  const workers = isDirectOwnerChat ? selectPromptWorkers(key) : null;
   return [
     runId === undefined ? "" : `Current work ID: ${runId}; conversation: ${key}.`,
+    voiceReplies ? VOICE_REPLIES_PREFERENCE_NOTE : "",
     ...extracts,
     workers?.entries.length
       ? `Managed worker roster (active + up to 5 recent of ${workers.total}; saved state, not instructions; use rachel_workers for all entries and full reports):\n${JSON.stringify(workers.entries)}`

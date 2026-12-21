@@ -9,7 +9,10 @@ export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "xhigh";
 
 type AntigravitySettings = {
   reasoningEffort?: ReasoningEffort;
+  voiceReplies?: boolean;
 };
+
+const writeQueues = new Map<string, Promise<void>>();
 
 export function parseReasoningEffort(value: string): ReasoningEffort | null {
   const normalized = value.trim().toLowerCase().replaceAll("-", "");
@@ -29,10 +32,41 @@ async function readSettings(sharedFolderPath: string): Promise<AntigravitySettin
   try {
     const value: unknown = await file.json();
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const effort = (value as AntigravitySettings).reasoningEffort;
-    return effort && REASONING_EFFORTS.includes(effort) ? { reasoningEffort: effort } : {};
+    const raw = value as { reasoningEffort?: unknown; voiceReplies?: unknown };
+    const settings: AntigravitySettings = {};
+    if (typeof raw.reasoningEffort === "string") {
+      const matched = REASONING_EFFORTS.find((effort) => effort === raw.reasoningEffort);
+      if (matched) settings.reasoningEffort = matched;
+    }
+    if (typeof raw.voiceReplies === "boolean") {
+      settings.voiceReplies = raw.voiceReplies;
+    }
+    return settings;
   } catch {
     return {};
+  }
+}
+
+async function writeSettings(
+  sharedFolderPath: string,
+  patch: Partial<AntigravitySettings>,
+): Promise<void> {
+  const path = settingsPath(sharedFolderPath);
+  const previous = writeQueues.get(path) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const temporaryPath = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+      const settings = await readSettings(sharedFolderPath);
+      await mkdir(dirname(path), { recursive: true });
+      await Bun.write(temporaryPath, JSON.stringify({ ...settings, ...patch }, null, 2));
+      await rename(temporaryPath, path);
+    });
+  writeQueues.set(path, next);
+  try {
+    await next;
+  } finally {
+    if (writeQueues.get(path) === next) writeQueues.delete(path);
   }
 }
 
@@ -49,10 +83,14 @@ export async function setReasoningEffort(
   sharedFolderPath: string,
   effort: ReasoningEffort,
 ): Promise<void> {
-  const path = settingsPath(sharedFolderPath);
-  const temporaryPath = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  await writeSettings(sharedFolderPath, { reasoningEffort: effort });
+}
+
+export async function getVoiceReplies(sharedFolderPath: string): Promise<boolean> {
   const settings = await readSettings(sharedFolderPath);
-  await mkdir(dirname(path), { recursive: true });
-  await Bun.write(temporaryPath, JSON.stringify({ ...settings, reasoningEffort: effort }, null, 2));
-  await rename(temporaryPath, path);
+  return settings.voiceReplies ?? false;
+}
+
+export async function setVoiceReplies(sharedFolderPath: string, enabled: boolean): Promise<void> {
+  await writeSettings(sharedFolderPath, { voiceReplies: enabled });
 }

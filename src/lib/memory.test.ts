@@ -20,6 +20,7 @@ import {
   syncMemoryIndex,
   updateCoreMemory,
 } from "./memory.ts";
+import { setVoiceReplies } from "./reasoning-effort.ts";
 
 test("ranks the named project across all topics and loads it when mentioned naturally", async () => {
   await initializeMemorySystem();
@@ -250,4 +251,27 @@ test("computeCoreMemoryDigest and buildCoreMemoryUpdateBlock reflect MEMORY.md a
   expect(block).toContain("[Core memory updated — refreshed MEMORY.md and active topic list]");
   expect(block).toContain("# Core V2");
   expect(block).toContain("Available topic files (read relevant files when needed):");
+});
+
+test("buildTurnContext injects voice replies preference only on direct owner numeric chats when enabled", async () => {
+  await initializeMemorySystem();
+  try {
+    await setVoiceReplies(env.SHARED_FOLDER_PATH, false);
+    const offChat = await buildTurnContext("239639387", "Ciao Rachel", 601);
+    expect(offChat).not.toContain("Voice replies preference:");
+    expect(offChat).not.toContain("rachel_speak");
+
+    await setVoiceReplies(env.SHARED_FOLDER_PATH, true);
+    const onChat = await buildTurnContext("239639387", "Ciao Rachel", 602);
+    expect(onChat).toContain("Voice replies preference: ON (Rachel Hub).");
+    expect(onChat).toContain("rachel_speak");
+    expect(onChat).toContain("No response needed.");
+
+    for (const nonDirectKey of ["worker:95", "scheduled:digest", "-1", "legacy"]) {
+      const ctx = await buildTurnContext(nonDirectKey, "Run background task", 603);
+      expect(ctx).not.toContain("Voice replies preference:");
+    }
+  } finally {
+    await setVoiceReplies(env.SHARED_FOLDER_PATH, false);
+  }
 });

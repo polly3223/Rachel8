@@ -2,8 +2,11 @@ import { existsSync, type FSWatcher, mkdirSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import { z } from "zod";
+
 import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import { logger } from "../lib/logger.ts";
+import { setVoiceReplies } from "../lib/reasoning-effort.ts";
 import type { WorkStore } from "../lib/work-store.ts";
 import type { ElevenLabsQuota } from "../telegram/voice.ts";
 import { verifyTelegramInitData } from "./auth.ts";
@@ -37,6 +40,8 @@ const SSE_HEADERS = {
 
 const encoder = new TextEncoder();
 const PING_CHUNK = encoder.encode(": ping\n\n");
+const MAX_SETTING_BODY_BYTES = 4_096;
+const voiceRepliesBodySchema = z.object({ enabled: z.boolean() });
 
 export interface MiniAppServerOptions {
   port: number;
@@ -356,6 +361,40 @@ export async function createMiniAppServer(
     return new Response(stream, { headers: SSE_HEADERS });
   }
 
+  async function handleVoiceRepliesPost(req: Request): Promise<Response> {
+    const denied = authorize(req);
+    if (denied) return denied;
+    const rawBody = await req.text();
+    if (rawBody.length > MAX_SETTING_BODY_BYTES) {
+      return Response.json(
+        { error: "Request body too large." },
+        { status: 400, headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+      );
+    }
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawBody);
+    } catch {
+      return Response.json(
+        { error: "Invalid JSON body." },
+        { status: 400, headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+      );
+    }
+    const parsed = voiceRepliesBodySchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      return Response.json(
+        { error: "Expected { enabled: boolean }." },
+        { status: 400, headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+      );
+    }
+    await setVoiceReplies(options.sharedDir, parsed.data.enabled);
+    await refreshAndBroadcast();
+    return Response.json(
+      { voiceReplies: parsed.data.enabled },
+      { headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+    );
+  }
+
   async function handleApiRequest(pathname: string, req: Request): Promise<Response | null> {
     if (pathname !== "/api/hub" && pathname !== "/api/canvas" && pathname !== "/api/events") {
       return null;
@@ -377,10 +416,13 @@ export async function createMiniAppServer(
     port: options.port,
     idleTimeout: 0,
     async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (req.method === "POST" && pathname === "/api/voice-replies") {
+        return handleVoiceRepliesPost(req);
+      }
       if (req.method !== "GET") {
         return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
       }
-      const { pathname } = new URL(req.url);
       const staticResponse = serveStaticAsset(pathname);
       if (staticResponse) return staticResponse;
 

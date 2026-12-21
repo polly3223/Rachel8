@@ -78,6 +78,7 @@ const status = createStatusController({
   tabCount: statusTabCount,
   isActive: () => activeTab === "status",
   onDisclosureToggle: hapticSelection,
+  getInitData: getTelegramInitData,
 });
 
 initTheme(() => canvas.syncTheme());

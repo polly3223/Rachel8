@@ -5,8 +5,10 @@ import { join } from "node:path";
 
 import {
   getReasoningEffort,
+  getVoiceReplies,
   parseReasoningEffort,
   setReasoningEffort,
+  setVoiceReplies,
 } from "./reasoning-effort.ts";
 
 const temporaryDirectories: string[] = [];
@@ -42,5 +44,27 @@ describe("reasoning effort", () => {
       join(directory, "rachel-memory", "antigravity-settings.json"),
     ).json()) as { reasoningEffort?: string };
     expect(saved.reasoningEffort).toBe("high");
+  });
+
+  test("persists voiceReplies default false and toggles without clobbering reasoningEffort", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "rachel-voice-pref-"));
+    temporaryDirectories.push(directory);
+
+    expect(await getVoiceReplies(directory)).toBe(false);
+
+    await setReasoningEffort(directory, "medium");
+    expect(await getVoiceReplies(directory)).toBe(false);
+
+    await setVoiceReplies(directory, true);
+    expect(await getVoiceReplies(directory)).toBe(true);
+    expect(await getReasoningEffort(directory)).toBe("medium");
+
+    await setReasoningEffort(directory, "high");
+    expect(await getReasoningEffort(directory)).toBe("high");
+    expect(await getVoiceReplies(directory)).toBe(true);
+
+    await setVoiceReplies(directory, false);
+    expect(await getVoiceReplies(directory)).toBe(false);
+    expect(await getReasoningEffort(directory)).toBe("high");
   });
 });

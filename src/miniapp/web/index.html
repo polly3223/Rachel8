@@ -128,22 +128,36 @@
                   <div id="voice-quota-list" class="quota-list" hidden></div>
                   <p id="voice-quota-empty" class="empty-row quota-empty" hidden></p>
                 </div>
+                <div id="voice-replies-row" class="setting-row">
+                  <div class="setting-copy">
+                    <span id="voice-replies-label" class="setting-label">Voice replies</span>
+                    <span id="voice-replies-hint" class="setting-sub">
+                      Reply with voice notes by default
+                    </span>
+                    <p id="voice-replies-error" class="setting-error" role="alert" hidden></p>
+                  </div>
+                  <button
+                    type="button"
+                    id="voice-replies-switch"
+                    class="switch-btn"
+                    role="switch"
+                    aria-checked="false"
+                    aria-labelledby="voice-replies-label"
+                    aria-describedby="voice-replies-hint"
+                  >
+                    <span class="switch-track" aria-hidden="true">
+                      <span class="switch-thumb"></span>
+                    </span>
+                  </button>
+                </div>
               </section>
 
-              <section class="card" aria-labelledby="active-heading">
+              <section class="card" aria-labelledby="running-heading">
                 <div class="card-head">
-                  <h2 id="active-heading">Active Runs</h2>
-                  <span id="active-count" class="card-count">0</span>
+                  <h2 id="running-heading">Running Now</h2>
+                  <span id="running-count" class="card-count">0</span>
                 </div>
-                <ul id="active-list" class="item-list"></ul>
-              </section>
-
-              <section class="card" aria-labelledby="workers-heading">
-                <div class="card-head">
-                  <h2 id="workers-heading">Active Workers</h2>
-                  <span id="workers-count" class="card-count">0</span>
-                </div>
-                <ul id="workers-list" class="item-list"></ul>
+                <ul id="running-list" class="item-list"></ul>
               </section>
 
               <section class="card" aria-labelledby="tasks-heading">

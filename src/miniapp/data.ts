@@ -17,7 +17,7 @@ import {
   loadFlusoCredentials,
   loadOAuthState,
 } from "../lib/mcp-store.ts";
-import { getReasoningEffort } from "../lib/reasoning-effort.ts";
+import { getReasoningEffort, getVoiceReplies } from "../lib/reasoning-effort.ts";
 import type { WorkStore } from "../lib/work-store.ts";
 import { workerBoard } from "../lib/workers.ts";
 import {
@@ -30,12 +30,12 @@ import type {
   CanvasPayload,
   ConnectorSummary,
   HubSnapshot,
+  RunningItem,
   RunSummary,
   TaskSummary,
   TodoData,
   TodoSection,
   VoiceStatus,
-  WorkerSummary,
 } from "./types.ts";
 
 export const MAX_CANVAS_BYTES = 512 * 1024;
@@ -302,9 +302,14 @@ interface RawRunRow {
   worker_id: number | null;
 }
 
+interface RawActiveRunRow extends RawRunRow {
+  task_name: string | null;
+}
+
 interface RawWorkerRow {
   id: number;
   name: string;
+  run_id: number;
   state: string;
   activity: string;
   turns: number;
@@ -333,6 +338,112 @@ function mapRun(row: RawRunRow): RunSummary {
     startedAt: row.started_at,
     workerId: row.worker_id,
   };
+}
+
+function lookupRunTiming(
+  store: WorkStore,
+  runId: number,
+  activeById: Map<number, RawActiveRunRow>,
+  activeByWorkerId: Map<number, RawActiveRunRow>,
+  workerId: number,
+): { createdAt: number; startedAt: number | null } {
+  const matched = activeById.get(runId) ?? activeByWorkerId.get(workerId);
+  if (matched) return { createdAt: matched.created_at, startedAt: matched.started_at };
+  const row = store.db.query("SELECT created_at, started_at FROM runs WHERE id = ?").get(runId) as {
+    created_at: number;
+    started_at: number | null;
+  } | null;
+  return { createdAt: row?.created_at ?? 0, startedAt: row?.started_at ?? null };
+}
+
+function runningPriority(state: string): number {
+  return state === "running" ? 0 : 1;
+}
+
+function buildRunningItems(
+  store: WorkStore,
+  activeRows: RawActiveRunRow[],
+  activeWorkers: RawWorkerRow[],
+): RunningItem[] {
+  const activeById = new Map<number, RawActiveRunRow>();
+  const activeByWorkerId = new Map<number, RawActiveRunRow>();
+  for (const row of activeRows) {
+    activeById.set(row.id, row);
+    if (row.worker_id !== null) {
+      const existing = activeByWorkerId.get(row.worker_id);
+      if (!existing || (row.state === "running" && existing.state !== "running")) {
+        activeByWorkerId.set(row.worker_id, row);
+      }
+    }
+  }
+
+  const seenWorkerIds = new Set<number>();
+  const seenRunIds = new Set<number>();
+  const items: RunningItem[] = [];
+
+  for (const worker of activeWorkers) {
+    seenWorkerIds.add(worker.id);
+    seenRunIds.add(worker.run_id);
+    const timing = lookupRunTiming(store, worker.run_id, activeById, activeByWorkerId, worker.id);
+    items.push({
+      id: `worker:${worker.id}`,
+      kind: "worker",
+      runId: worker.run_id,
+      label: worker.name,
+      state: worker.state,
+      activity: worker.activity,
+      createdAt: timing.createdAt,
+      startedAt: timing.startedAt,
+      workerId: worker.id,
+      turns: worker.turns,
+      maxTurns: worker.max_turns,
+      stopped: Boolean(worker.stopped),
+    });
+  }
+
+  for (const row of activeRows) {
+    if (seenRunIds.has(row.id)) continue;
+    if (row.worker_id !== null) {
+      if (seenWorkerIds.has(row.worker_id)) continue;
+      seenWorkerIds.add(row.worker_id);
+      items.push({
+        id: `worker:${row.worker_id}`,
+        kind: "worker",
+        runId: row.id,
+        label: `Worker #${row.worker_id}`,
+        state: row.state,
+        activity: row.activity,
+        createdAt: row.created_at,
+        startedAt: row.started_at,
+        workerId: row.worker_id,
+        turns: null,
+        maxTurns: null,
+        stopped: false,
+      });
+      continue;
+    }
+    const kind = row.kind === "telegram" ? "chat" : "task";
+    const taskName = row.task_name?.trim();
+    const label = kind === "chat" ? `Chat #${row.id}` : taskName || `Task #${row.id}`;
+    items.push({
+      id: `run:${row.id}`,
+      kind,
+      runId: row.id,
+      label,
+      state: row.state,
+      activity: row.activity,
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      workerId: null,
+      turns: null,
+      maxTurns: null,
+      stopped: false,
+    });
+  }
+
+  return items.sort(
+    (a, b) => runningPriority(a.state) - runningPriority(b.state) || b.runId - a.runId,
+  );
 }
 
 function resolveAntigravityQuota(
@@ -377,22 +488,24 @@ export interface SnapshotOptions {
 export async function getHubSnapshot(
   options: SnapshotOptions,
 ): Promise<{ snapshot: HubSnapshot; fingerprint: string }> {
-  const [todos, effort, connectors, voiceQuota, agyQuota, canvasPayload] = await Promise.all([
-    readTodos(options.todosPath),
-    getReasoningEffort(options.sharedDir, options.defaultEffort),
-    readConnectorSummaries(options.sharedDir),
-    options.readVoiceQuota
-      ? options.readVoiceQuota().catch(() => null)
-      : getCachedElevenLabsQuota({ sharedDir: options.sharedDir }),
-    resolveAntigravityQuota(options),
-    readCanvas(options.sharedDir),
-  ]);
+  const [todos, effort, voiceReplies, connectors, voiceQuota, agyQuota, canvasPayload] =
+    await Promise.all([
+      readTodos(options.todosPath),
+      getReasoningEffort(options.sharedDir, options.defaultEffort),
+      getVoiceReplies(options.sharedDir),
+      readConnectorSummaries(options.sharedDir),
+      options.readVoiceQuota
+        ? options.readVoiceQuota().catch(() => null)
+        : getCachedElevenLabsQuota({ sharedDir: options.sharedDir }),
+      resolveAntigravityQuota(options),
+      readCanvas(options.sharedDir),
+    ]);
 
   const activeRows = options.store.db
     .query(
-      "SELECT id, kind, key, state, activity, created_at, started_at, worker_id FROM runs WHERE state IN ('running','queued','steering','pending_message') ORDER BY id DESC LIMIT 12",
+      "SELECT r.id, r.kind, r.key, r.state, r.activity, r.created_at, r.started_at, r.worker_id, t.name AS task_name FROM runs r LEFT JOIN tasks t ON t.id = r.task_id WHERE r.state IN ('running','queued','steering','pending_message') ORDER BY r.id DESC LIMIT 24",
     )
-    .all() as RawRunRow[];
+    .all() as RawActiveRunRow[];
 
   const recentRows = options.store.db
     .query(
@@ -401,18 +514,8 @@ export async function getHubSnapshot(
     .all() as RawRunRow[];
 
   const allWorkers = workerBoard(options.store, String(options.ownerId)) as RawWorkerRow[];
-  const workers: WorkerSummary[] = allWorkers
-    .filter((worker) => ACTIVE_STATES.has(worker.state))
-    .map((worker) => ({
-      id: worker.id,
-      name: worker.name,
-      state: worker.state,
-      activity: worker.activity,
-      turns: worker.turns,
-      maxTurns: worker.max_turns,
-      stopped: Boolean(worker.stopped),
-      reviewState: worker.review_state,
-    }));
+  const activeWorkers = allWorkers.filter((worker) => ACTIVE_STATES.has(worker.state));
+  const running = buildRunningItems(options.store, activeRows, activeWorkers);
 
   const taskRows = options.store.db
     .query(
@@ -453,11 +556,11 @@ export async function getHubSnapshot(
     provider: "antigravity" as const,
     model: options.model,
     effort,
+    voiceReplies,
     antigravityQuota,
     voice,
-    activeRuns: activeRows.map(mapRun),
+    running,
     recentRuns: recentRows.map(mapRun),
-    workers,
     tasks,
     connectors,
   };
