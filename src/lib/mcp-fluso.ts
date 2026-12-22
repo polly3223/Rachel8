@@ -10,6 +10,16 @@ const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const PAUSED_RUN_STATUSES = new Set(["waiting_action", "held"]);
 const MAX_ITEM_PAGES = 20;
 const TRAILING_SLASHES_RE = /\/+$/;
+const EPHEMERAL_PROJECT_NAME = "Rachel MCP";
+const EPHEMERAL_PROJECT_DESC = "Ephemeral API threads managed automatically by Rachel8.";
+const STALE_EPHEMERAL_MS = 15 * 60 * 1000;
+const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+const MAX_SWEEP_DELETES = 10;
+
+const projectCache = new Map<string, string>();
+const ephemeralThreads = new Set<string>();
+const managedThreads = new Set<string>();
+const lastSweepAt = new Map<string, number>();
 
 const runArgsSchema = z.object({
   prompt: z.string().min(1),
@@ -25,6 +35,7 @@ const statusArgsSchema = z.object({
   run_id: z.string().min(1),
   wait_seconds: z.number().min(0).max(300).default(0),
   cancel: z.boolean().default(false),
+  keep_thread: z.boolean().default(false),
 });
 
 const approveArgsSchema = z.object({
@@ -33,6 +44,7 @@ const approveArgsSchema = z.object({
   thread_id: z.string().min(1).optional(),
   run_id: z.string().min(1).optional(),
   wait_seconds: z.number().min(0).max(300).default(60),
+  keep_thread: z.boolean().default(false),
 });
 
 export interface FlusoConnectionSummary {
@@ -58,19 +70,19 @@ export const FLUSO_MCP_TOOLS = [
   {
     name: "fluso_run",
     description:
-      "Run a task in the owner's Fluso Cloud workspace to access Fluso-connected apps such as Gmail, Slack, Google Calendar, Drive, Docs, Sheets and Slides. Waits for completion and returns the answer, or returns pending tool approval details if Fluso pauses for write/send permission. Ephemeral threads are deleted on clean completion unless keep_thread is true.",
+      "Run a task in the owner's Fluso Cloud workspace to access Fluso-connected apps such as Gmail, Slack, Google Calendar, Drive, Docs, Sheets and Slides. Runs in a dedicated 'Rachel MCP' project and auto-deletes ephemeral threads on completion/failure (including across fluso_status/fluso_approve) unless keep_thread is true.",
     inputSchema: z.toJSONSchema(runArgsSchema),
   },
   {
     name: "fluso_status",
     description:
-      "Check the status and output of a Fluso run (optionally waiting up to wait_seconds) or cancel an active run.",
+      "Check the status and output of a Fluso run (optionally waiting up to wait_seconds) or cancel an active run. Automatically deletes ephemeral Rachel threads when they reach a terminal state unless keep_thread is true.",
     inputSchema: z.toJSONSchema(statusArgsSchema),
   },
   {
     name: "fluso_approve",
     description:
-      "Allow once or deny a pending Fluso tool approval returned in waiting_action. Only approve external writes or sends after explicit owner authorization.",
+      "Allow once or deny a pending Fluso tool approval returned in waiting_action. Only approve external writes or sends after explicit owner authorization. Automatically deletes ephemeral Rachel threads on terminal completion unless keep_thread is true.",
     inputSchema: z.toJSONSchema(approveArgsSchema),
   },
   {
@@ -83,6 +95,35 @@ export const FLUSO_MCP_TOOLS = [
 interface FlusoAuth {
   baseUrl: string;
   token: string;
+}
+
+interface FlusoProjectRecord {
+  id?: string;
+  name?: string;
+  archived_at?: string | null;
+}
+
+interface FlusoThreadRecord {
+  thread_id?: string;
+  id?: string;
+  updated_at?: string;
+  created_at?: string;
+  metadata?: Record<string, unknown> | null;
+}
+
+interface FlusoRunRecord {
+  id: string;
+  thread_id: string;
+  status: string;
+  outcome?: string | null;
+  error?: { code?: string; message?: string; retryable?: boolean } | null;
+}
+
+export function resetFlusoRuntimeCaches(): void {
+  projectCache.clear();
+  ephemeralThreads.clear();
+  managedThreads.clear();
+  lastSweepAt.clear();
 }
 
 async function resolveFlusoAuth(sharedDir: string, spec?: FlusoConnectorSpec): Promise<FlusoAuth> {
@@ -131,6 +172,111 @@ async function flusoFetch<T = unknown>(
   return text ? (JSON.parse(text) as T) : (undefined as T);
 }
 
+async function resolveEphemeralProjectId(auth: FlusoAuth): Promise<string | undefined> {
+  const cached = projectCache.get(auth.baseUrl);
+  if (cached) return cached;
+  try {
+    const listed = await flusoFetch<{ data?: FlusoProjectRecord[] }>(auth, "/projects");
+    const existing = (listed.data ?? []).find(
+      (proj) => proj.name === EPHEMERAL_PROJECT_NAME && !proj.archived_at && proj.id,
+    );
+    if (existing?.id) {
+      projectCache.set(auth.baseUrl, existing.id);
+      return existing.id;
+    }
+    const created = await flusoFetch<FlusoProjectRecord>(auth, "/projects", {
+      method: "POST",
+      body: { name: EPHEMERAL_PROJECT_NAME, description: EPHEMERAL_PROJECT_DESC },
+    });
+    if (created?.id) {
+      projectCache.set(auth.baseUrl, created.id);
+      return created.id;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function isManagedThread(
+  auth: FlusoAuth,
+  threadId: string,
+  requireEphemeral: boolean,
+): Promise<boolean> {
+  if (requireEphemeral ? ephemeralThreads.has(threadId) : managedThreads.has(threadId)) {
+    return true;
+  }
+  try {
+    const thread = await flusoFetch<FlusoThreadRecord>(
+      auth,
+      `/threads/${encodeURIComponent(threadId)}`,
+    );
+    const meta = thread?.metadata ?? {};
+    if (meta["rachel_ephemeral"] === true) return true;
+    return !requireEphemeral && meta["rachel_managed"] === true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteThreadQuietly(auth: FlusoAuth, threadId: string): Promise<boolean> {
+  let deleted = false;
+  await flusoFetch(auth, `/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" })
+    .then(() => {
+      deleted = true;
+    })
+    .catch(() => undefined);
+  if (deleted) {
+    ephemeralThreads.delete(threadId);
+    managedThreads.delete(threadId);
+  }
+  return deleted;
+}
+
+async function isThreadIdle(auth: FlusoAuth, threadId: string): Promise<boolean> {
+  try {
+    const runs = await flusoFetch<{ data?: { status?: string }[] }>(
+      auth,
+      `/threads/${encodeURIComponent(threadId)}/runs?limit=1`,
+    );
+    const latest = runs.data?.[0];
+    return !latest?.status || TERMINAL_RUN_STATUSES.has(latest.status);
+  } catch {
+    return false;
+  }
+}
+
+function staleEphemeralThreadId(thread: FlusoThreadRecord, now: number): string | null {
+  const tid = thread.thread_id ?? thread.id;
+  if (!tid || thread.metadata?.["rachel_ephemeral"] !== true) return null;
+  const stamp = Date.parse(thread.updated_at ?? thread.created_at ?? "");
+  if (!Number.isFinite(stamp) || now - stamp < STALE_EPHEMERAL_MS) return null;
+  return tid;
+}
+
+async function sweepStaleEphemeralThreads(auth: FlusoAuth, projectId: string): Promise<void> {
+  const now = Date.now();
+  if (now - (lastSweepAt.get(auth.baseUrl) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweepAt.set(auth.baseUrl, now);
+  try {
+    const query = new URLSearchParams({ project_id: projectId, limit: "50" });
+    const res = await flusoFetch<{ data?: FlusoThreadRecord[] }>(
+      auth,
+      `/threads?${query.toString()}`,
+    );
+    let deleted = 0;
+    for (const thread of res.data ?? []) {
+      if (deleted >= MAX_SWEEP_DELETES) break;
+      const tid = staleEphemeralThreadId(thread, now);
+      if (tid && (await isThreadIdle(auth, tid)) && (await deleteThreadQuietly(auth, tid))) {
+        deleted += 1;
+      }
+    }
+  } catch {
+    // Best-effort cleanup only.
+  }
+}
+
 export async function probeFlusoConnector(
   sharedDir: string,
   spec?: FlusoConnectorSpec,
@@ -156,14 +302,6 @@ export async function probeFlusoConnector(
     access: me.access ?? "unknown",
     apps,
   };
-}
-
-interface FlusoRunRecord {
-  id: string;
-  thread_id: string;
-  status: string;
-  outcome?: string | null;
-  error?: { code?: string; message?: string; retryable?: boolean } | null;
 }
 
 async function waitForRun(
@@ -267,14 +405,9 @@ async function buildRunSummary(
   }
   if (TERMINAL_RUN_STATUSES.has(run.status)) {
     const { answer, attachments } = await readRunOutput(auth, threadId, run.id);
-    let threadDeleted = false;
-    if (options.deleteOnComplete && run.status === "completed") {
-      await flusoFetch(auth, `/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" })
-        .then(() => {
-          threadDeleted = true;
-        })
-        .catch(() => undefined);
-    }
+    const threadDeleted = options.deleteOnComplete
+      ? await deleteThreadQuietly(auth, threadId)
+      : false;
     return {
       status: run.status,
       ...(run.outcome ? { outcome: run.outcome } : {}),
@@ -295,6 +428,33 @@ async function buildRunSummary(
   };
 }
 
+async function createFlusoThread(
+  auth: FlusoAuth,
+  args: z.infer<typeof runArgsSchema>,
+): Promise<{ thread_id: string; run_id: string }> {
+  const projectId = args.agent_id ? undefined : await resolveEphemeralProjectId(auth);
+  if (projectId) {
+    sweepStaleEphemeralThreads(auth, projectId).catch(() => undefined);
+  }
+  const receipt = await flusoFetch<{ thread_id: string; run_id: string }>(auth, "/threads", {
+    method: "POST",
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    body: {
+      input: args.prompt,
+      reasoning_effort: args.reasoning_effort,
+      ...(args.agent_id ? { agent_id: args.agent_id } : {}),
+      ...(projectId ? { project_id: projectId } : {}),
+      metadata: {
+        rachel_managed: true,
+        rachel_ephemeral: !args.keep_thread,
+      },
+    },
+  });
+  managedThreads.add(receipt.thread_id);
+  if (!args.keep_thread) ephemeralThreads.add(receipt.thread_id);
+  return receipt;
+}
+
 async function executeFlusoRun(auth: FlusoAuth, rawArgs: Record<string, unknown>) {
   const args = runArgsSchema.parse(rawArgs);
   const createdNew = !args.thread_id;
@@ -312,35 +472,37 @@ async function executeFlusoRun(auth: FlusoAuth, rawArgs: Record<string, unknown>
           },
         },
       )
-    : await flusoFetch<{ thread_id: string; run_id: string }>(auth, "/threads", {
-        method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: {
-          input: args.prompt,
-          reasoning_effort: args.reasoning_effort,
-          ...(args.agent_id ? { agent_id: args.agent_id } : {}),
-        },
-      });
+    : await createFlusoThread(auth, args);
   const { run, timedOut } = await waitForRun(
     auth,
     receipt.thread_id,
     receipt.run_id,
     args.timeout_seconds * 1000,
   );
+  const deleteOnComplete = args.keep_thread
+    ? false
+    : createdNew || (await isManagedThread(auth, receipt.thread_id, false));
   return buildRunSummary(auth, receipt.thread_id, run, {
     timedOut,
-    deleteOnComplete: createdNew && !args.keep_thread,
+    deleteOnComplete,
   });
 }
 
 async function executeFlusoStatus(auth: FlusoAuth, rawArgs: Record<string, unknown>) {
   const args = statusArgsSchema.parse(rawArgs);
   if (args.cancel) {
-    return flusoFetch(
+    const cancelled = await flusoFetch<Record<string, unknown>>(
       auth,
       `/threads/${encodeURIComponent(args.thread_id)}/runs/${encodeURIComponent(args.run_id)}/cancel`,
       { method: "POST" },
     );
+    const deleteAfter = !args.keep_thread && (await isManagedThread(auth, args.thread_id, true));
+    const threadDeleted = deleteAfter ? await deleteThreadQuietly(auth, args.thread_id) : false;
+    return {
+      ...(cancelled ?? {}),
+      thread_id: args.thread_id,
+      thread_deleted: threadDeleted,
+    };
   }
   const { run, timedOut } = await waitForRun(
     auth,
@@ -348,7 +510,11 @@ async function executeFlusoStatus(auth: FlusoAuth, rawArgs: Record<string, unkno
     args.run_id,
     args.wait_seconds * 1000,
   );
-  return buildRunSummary(auth, args.thread_id, run, { timedOut });
+  const deleteOnComplete =
+    TERMINAL_RUN_STATUSES.has(run.status) &&
+    !args.keep_thread &&
+    (await isManagedThread(auth, args.thread_id, true));
+  return buildRunSummary(auth, args.thread_id, run, { timedOut, deleteOnComplete });
 }
 
 async function executeFlusoApprove(auth: FlusoAuth, rawArgs: Record<string, unknown>) {
@@ -368,9 +534,13 @@ async function executeFlusoApprove(auth: FlusoAuth, rawArgs: Record<string, unkn
     args.run_id,
     args.wait_seconds * 1000,
   );
+  const deleteOnComplete =
+    TERMINAL_RUN_STATUSES.has(run.status) &&
+    !args.keep_thread &&
+    (await isManagedThread(auth, args.thread_id, true));
   return {
     approval: decision,
-    run: await buildRunSummary(auth, args.thread_id, run, { timedOut }),
+    run: await buildRunSummary(auth, args.thread_id, run, { timedOut, deleteOnComplete }),
   };
 }
 
