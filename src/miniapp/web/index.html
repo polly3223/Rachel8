@@ -26,11 +26,6 @@
 
     <header class="topbar">
       <div class="topbar-inner">
-        <div class="brand-lockup">
-          <img src="/logo.svg" alt="" width="22" height="22" class="brand-mark" decoding="async" />
-          <span class="brand-name">Rachel</span>
-        </div>
-
         <div
           class="tablist"
           role="tablist"
@@ -57,11 +52,6 @@
             <span id="status-tab-count" class="tab-count accent" hidden>0</span>
           </button>
         </div>
-
-        <span id="live-pill" class="live-inline connecting" role="status" aria-live="polite">
-          <span class="live-dot" aria-hidden="true"></span>
-          <span id="live-label">Connecting...</span>
-        </span>
       </div>
     </header>
 
@@ -224,6 +214,17 @@
     </main>
 
     <footer class="footer">
+      <div class="footer-brand">
+        <span class="brand-lockup">
+          <img src="/logo.svg" alt="" width="18" height="18" class="brand-mark" decoding="async" />
+          <span class="brand-name">Rachel</span>
+        </span>
+        <span class="footer-sep" aria-hidden="true"></span>
+        <span id="live-pill" class="live-inline connecting" role="status" aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="live-label">Connecting...</span>
+        </span>
+      </div>
       <span id="footer-meta" class="footer-meta"></span>
     </footer>
 
