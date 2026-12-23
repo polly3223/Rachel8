@@ -399,17 +399,16 @@ function selectActiveQuotaGroup(
 export function createStatusController(options: StatusControllerOptions): StatusController {
   const statusLoading = byId<HTMLDivElement>("status-loading");
   const statusContent = byId<HTMLDivElement>("status-content");
+  const engineCardSurface = byId<HTMLElement>("engine-card").querySelector<HTMLElement>(".card");
   const engineProvider = byId<HTMLSpanElement>("engine-provider");
   const engineGrid = byId<HTMLDivElement>("engine-grid");
   const engineQuota = byId<HTMLDivElement>("engine-quota");
-  const engineQuotaTitle = byId<HTMLDivElement>("engine-quota-title");
   const engineQuotaList = byId<HTMLDivElement>("engine-quota-list");
   const engineQuotaEmpty = byId<HTMLParagraphElement>("engine-quota-empty");
+  const voiceCardSurface = byId<HTMLElement>("voice-card").querySelector<HTMLElement>(".card");
   const voiceGrid = byId<HTMLDivElement>("voice-grid");
-  const voiceQuota = byId<HTMLDivElement>("voice-quota");
   const voiceQuotaList = byId<HTMLDivElement>("voice-quota-list");
   const voiceQuotaEmpty = byId<HTMLParagraphElement>("voice-quota-empty");
-  const voiceRepliesRow = byId<HTMLDivElement>("voice-replies-row");
   const voiceRepliesSwitch = byId<HTMLButtonElement>("voice-replies-switch");
   const voiceRepliesError = byId<HTMLParagraphElement>("voice-replies-error");
   const runningCount = byId<HTMLSpanElement>("running-count");
@@ -515,7 +514,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     applyVoiceRepliesChecked(voiceReplies);
     if (changed) setVoiceRepliesError(null);
     if (isLiveUpdate && changed && currentUi !== voiceReplies) {
-      triggerFlash(voiceRepliesRow);
+      if (voiceCardSurface) triggerFlash(voiceCardSurface);
       return true;
     }
     return false;
@@ -534,8 +533,6 @@ export function createStatusController(options: StatusControllerOptions): Status
     lastAntigravityKey = key;
 
     if (!activeGroup || activeGroup.buckets.length === 0) {
-      engineQuotaTitle.hidden = true;
-      engineQuotaTitle.textContent = "";
       engineQuotaList.hidden = true;
       engineQuotaList.replaceChildren();
       engineQuotaEmpty.hidden = false;
@@ -545,8 +542,6 @@ export function createStatusController(options: StatusControllerOptions): Status
         (a, b) => windowSortOrder(a.window) - windowSortOrder(b.window),
       );
       const groupTitle = formatQuotaGroupName(activeGroup.name);
-      engineQuotaTitle.hidden = groupTitle.length === 0;
-      engineQuotaTitle.textContent = groupTitle;
       engineQuotaEmpty.hidden = true;
       engineQuotaList.hidden = false;
       engineQuotaList.replaceChildren(
@@ -555,7 +550,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     }
 
     if (isLiveUpdate && hadPrev) {
-      triggerFlash(engineQuota);
+      if (engineCardSurface) triggerFlash(engineCardSurface);
       return true;
     }
     return false;
@@ -600,7 +595,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     }
 
     if (isLiveUpdate && hadPrev) {
-      triggerFlash(voiceQuota);
+      if (voiceCardSurface) triggerFlash(voiceCardSurface);
       return true;
     }
     return cellsChanged;

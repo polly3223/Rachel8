@@ -729,14 +729,6 @@ body {
   padding: 14px 16px 16px;
 }
 
-.quota-group-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--ink);
-  margin-block-end: 12px;
-}
-
 .quota-empty {
   padding: 0;
 }
@@ -1305,16 +1297,13 @@ body {
 
 @keyframes live-flash-card {
   0% {
-    background-color: color-mix(in oklab, var(--accent) 15%, var(--surface));
-    border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
+    background-color: color-mix(in oklab, var(--accent) 16%, var(--surface));
   }
   35% {
-    background-color: color-mix(in oklab, var(--accent) 10%, var(--surface));
-    border-color: color-mix(in oklab, var(--accent) 28%, var(--line));
+    background-color: color-mix(in oklab, var(--accent) 11%, var(--surface));
   }
   100% {
     background-color: var(--surface);
-    border-color: var(--line);
   }
 }
 
@@ -1354,6 +1343,10 @@ body {
 
 .live-flash {
   animation: live-flash 2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card.live-flash {
+  animation: live-flash-card 2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .section-count.live-flash {
