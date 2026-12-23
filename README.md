@@ -4,13 +4,13 @@ A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) 
 
 ## Highlights
 
-- **Antigravity ACP runtime (`agy`):** Direct JSON-RPC 2.0 over stdio ACP adapter with prompt-cached static instructions, native short audio/video media routing via `read_file`, persistent reasoning effort (`low` / `medium` / `high` / `xhigh`), and live mid-turn steering.
+- **Antigravity ACP runtime (`agy`):** Direct JSON-RPC 2.0 over stdio ACP adapter with prompt-cached static instructions, native audio/video media routing via `read_file`, persistent reasoning effort (`low` / `medium` / `high` / `xhigh`), and live mid-turn steering.
 - **Single SQLite state (`rachel-memory/rachel.db`):** Runs, scheduled tasks, session IDs, delivery receipts, managed workers, and the derived FTS5 memory index live in one WAL-mode `bun:sqlite` database.
 - **Markdown memory + FTS5 BM25 search:** Plain Markdown files (`MEMORY.md`, `context/*.md`, `context/_archive/*.md`, `customers/*/OVERVIEW.md`) remain the human-editable source of truth, incrementally indexed into SQLite FTS5 by `(mtime_ms, size)`. Sessions also hot-reload `MEMORY.md` once whenever its SHA-256 digest changes, without breaking prompt caching.
 - **Chief-of-Staff durable workers (`rachel_workers`):** Delegate bounded background assignments to named workers (up to 2 concurrent background runs alongside foreground chat). Each worker serializes its own turns, persists checkpoints and receipts, and queues a single chief review in the original chat on completion.
 - **Serialized tasks with explicit recovery (`rachel_tasks`):** Cron (`Europe/Rome` default, DST-safe via `croner`), delayed one-offs, reminders, shell tasks, and agent tasks share the durable queue. Restarts record interruptions instead of blindly replaying side effects; recover explicitly with `/resume <work ID>` or `/retry_delivery <work ID>`.
 - **Local MCP Hub:** Connect Streamable HTTP MCP servers with Dynamic Client Registration OAuth (Linear, Atlassian, Attio, PostHog, or custom HTTPS endpoints) and Fluso Cloud apps (Gmail, Slack, Google Workspace) once in an encrypted-permission vault (`0600`) and expose them to Antigravity via a local Unix-socket bridge.
-- **Telegram Rich Messages and voice:** Native rich Markdown delivery up to 32,768 characters with paragraph-aware chunking and single-receipt fallback, album grouping, quoted reply context, live mid-turn steering, Groq/OpenAI speech-to-text fallback for long audio, and optional ElevenLabs Opus OGG voice notes (`rachel_speak`).
+- **Telegram Rich Messages and voice:** Native rich Markdown delivery up to 32,768 characters with paragraph-aware chunking and single-receipt fallback, album grouping, quoted reply context, live mid-turn steering, automatic 10-minute Opus splitting via `ffmpeg` for long audio, and optional ElevenLabs Opus OGG voice notes (`rachel_speak`).
 - **Optional Telegram Mini App Hub:** Opt-in read-only live dashboard (`MINIAPP_URL`) served on loopback by `Bun.serve`, authenticated via HMAC-SHA256 `X-Telegram-Init-Data` + `OWNER_TELEGRAM_USER_ID`, with live SSE updates (`fs.watch`) across `To-Do`, `Status` (Antigravity engine & 5-hour/Weekly quotas, ElevenLabs quota, runs, workers, schedules, connectors), and a sandboxed `Canvas` tab (`rachel-memory/canvas/current.html`).
 
 ## Quick Start
@@ -133,7 +133,7 @@ Rachel8/
 │       ├── delivery.ts         # Rich Markdown + artifact delivery with fallback
 │       ├── message-chunks.ts   # Surrogate-safe paragraph-aware chunker
 │       ├── voice.ts            # ElevenLabs TTS + ffmpeg Opus mixing + quota cache
-│       └── handlers/           # Intake persistence, media download, STT, commands
+│       └── handlers/           # Intake persistence, media download, audio split, commands
 ├── scripts/                    # CLI helpers (schedule, workers, effort, restart, MCP bridges)
 ├── skills/                     # Local extensible skills (docx, pdf, pptx, xlsx, browser, etc.)
 ├── bunfig.toml                 # Native Bun 1.5 formatter, strict type-aware linter, and test config
