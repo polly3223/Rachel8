@@ -45,7 +45,7 @@ const WHITESPACE_RUN_RE = /\s+/g;
 const SEARCH_TOKEN_RE = /[\p{L}\p{N}]{2,}/gu;
 const LINE_SPLIT_RE = /\r?\n/;
 const ATTACHMENT_META_LINE_RE =
-  /^\s*(?:Attachment saved at:|Native (?:audio|video) attachment\b|Video attachment\b|Photo saved at:|Document saved at:|File saved at:|Automatic transcription failed;)/i;
+  /^\s*(?:Attachment saved at:|(?:Long )?Native (?:audio|video) attachment\b|- Part \d+:\s*\/|Video attachment\b|Photo saved at:|Document saved at:|File saved at:|Automatic transcription failed;)/i;
 const TELEGRAM_HEADER_RE =
   /^\s*(?:Quoted message \(context\):\s*)?\d{2}\/\d{2}\s+\d{2}:\d{2}\s+[^[]*\[Telegram message \d+\]\s*/i;
 const AUDIO_TRANSCRIPT_PREFIX_RE = /^\s*Audio transcript(?:\s*\([^)]*\))?:\s*/i;
