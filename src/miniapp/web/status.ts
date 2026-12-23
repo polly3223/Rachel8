@@ -399,15 +399,14 @@ function selectActiveQuotaGroup(
 export function createStatusController(options: StatusControllerOptions): StatusController {
   const statusLoading = byId<HTMLDivElement>("status-loading");
   const statusContent = byId<HTMLDivElement>("status-content");
-  const engineCard = byId<HTMLElement>("engine-card");
   const engineProvider = byId<HTMLSpanElement>("engine-provider");
   const engineGrid = byId<HTMLDivElement>("engine-grid");
   const engineQuota = byId<HTMLDivElement>("engine-quota");
   const engineQuotaTitle = byId<HTMLDivElement>("engine-quota-title");
   const engineQuotaList = byId<HTMLDivElement>("engine-quota-list");
   const engineQuotaEmpty = byId<HTMLParagraphElement>("engine-quota-empty");
-  const voiceCard = byId<HTMLElement>("voice-card");
   const voiceGrid = byId<HTMLDivElement>("voice-grid");
+  const voiceQuota = byId<HTMLDivElement>("voice-quota");
   const voiceQuotaList = byId<HTMLDivElement>("voice-quota-list");
   const voiceQuotaEmpty = byId<HTMLParagraphElement>("voice-quota-empty");
   const voiceRepliesRow = byId<HTMLDivElement>("voice-replies-row");
@@ -556,7 +555,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     }
 
     if (isLiveUpdate && hadPrev) {
-      triggerFlash(engineCard);
+      triggerFlash(engineQuota);
       return true;
     }
     return false;
@@ -601,7 +600,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     }
 
     if (isLiveUpdate && hadPrev) {
-      triggerFlash(voiceCard);
+      triggerFlash(voiceQuota);
       return true;
     }
     return cellsChanged;

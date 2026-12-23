@@ -1290,19 +1290,41 @@ body {
   pointer-events: none;
 }
 
-/* Live SSE arrival animation: @starting-style entry + sapphire highlight */
+/* Live SSE arrival animation: @starting-style entry + soft rounded sapphire highlight */
 @keyframes live-flash {
   0% {
-    background-color: color-mix(in oklab, var(--accent) 22%, transparent);
-    box-shadow: inset 3px 0 0 var(--accent);
+    background-color: color-mix(in oklab, var(--accent) 18%, transparent);
   }
   35% {
-    background-color: color-mix(in oklab, var(--accent) 16%, transparent);
-    box-shadow: inset 3px 0 0 var(--accent);
+    background-color: color-mix(in oklab, var(--accent) 13%, transparent);
   }
   100% {
     background-color: transparent;
-    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+
+@keyframes live-flash-card {
+  0% {
+    background-color: color-mix(in oklab, var(--accent) 15%, var(--surface));
+    border-color: color-mix(in oklab, var(--accent) 40%, var(--line));
+  }
+  35% {
+    background-color: color-mix(in oklab, var(--accent) 10%, var(--surface));
+    border-color: color-mix(in oklab, var(--accent) 28%, var(--line));
+  }
+  100% {
+    background-color: var(--surface);
+    border-color: var(--line);
+  }
+}
+
+@keyframes live-flash-text {
+  0%,
+  35% {
+    color: var(--accent-text);
+  }
+  100% {
+    color: var(--muted);
   }
 }
 
@@ -1312,7 +1334,15 @@ body {
   transition:
     opacity 0.35s ease-out,
     translate 0.35s ease-out;
-  animation: live-flash 2.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: live-flash 2.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.group-section.live-new {
+  animation: none;
+}
+
+.group-section.live-new > .card {
+  animation: live-flash-card 2.4s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @starting-style {
@@ -1323,7 +1353,11 @@ body {
 }
 
 .live-flash {
-  animation: live-flash 2.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: live-flash 2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.section-count.live-flash {
+  animation: live-flash-text 1.8s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .live-exit,
@@ -1353,8 +1387,7 @@ body {
 .live-exit-done {
   opacity: 0;
   translate: 12px 0;
-  background-color: color-mix(in oklab, var(--ok) 18%, transparent);
-  box-shadow: inset 3px 0 0 var(--ok);
+  background-color: color-mix(in oklab, var(--ok) 15%, transparent);
   transition:
     opacity 0.32s ease-in,
     translate 0.32s ease-in,
@@ -1363,6 +1396,19 @@ body {
     border-block-width 0.2s ease-in-out 0.12s,
     margin-block 0.32s ease-in-out 0.12s,
     background-color 0.18s ease-out;
+}
+
+.group-section.live-exit,
+.group-section.live-exit-done {
+  background-color: transparent;
+}
+
+.group-section.live-exit > .card {
+  background-color: color-mix(in oklab, var(--err) 14%, var(--surface));
+}
+
+.group-section.live-exit-done > .card {
+  background-color: color-mix(in oklab, var(--ok) 15%, var(--surface));
 }
 
 .todo-item.live-exit-done {
