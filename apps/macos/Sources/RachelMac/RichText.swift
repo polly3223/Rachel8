@@ -1,4 +1,5 @@
 import AppKit
+import RachelBrand
 import RachelCore
 import SwiftUI
 
@@ -40,7 +41,16 @@ private enum RichTextCache {
     }
 
     static func inline(_ text: String) -> AttributedString {
-        value(text, in: inline) { InlineMarkdown.attributed(text) }
+        value(text, in: inline) {
+            var result = InlineMarkdown.attributed(text)
+            // Monospaced letters look larger than the text around them, so they are set smaller.
+            let code = result.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
+            for range in code.map(\.range) {
+                result[range].font = Theme.code
+                result[range].backgroundColor = Theme.fill
+            }
+            return result
+        }
     }
 
     static func code(_ text: String, language: String?) -> AttributedString {
@@ -55,15 +65,14 @@ private enum RichTextCache {
 }
 
 extension CodeToken.Kind {
-    /// System colors, so both appearances stay readable.
     fileprivate var color: Color? {
         switch self {
-        case .plain: nil
-        case .keyword: Color(nsColor: .systemPink)
-        case .string: Color(nsColor: .systemRed)
-        case .comment: Color(nsColor: .secondaryLabelColor)
-        case .number: Color(nsColor: .systemBlue)
-        case .type: Color(nsColor: .systemTeal)
+        case .plain: Theme.codeInk
+        case .keyword: Theme.codeKeyword
+        case .string: Theme.codeString
+        case .comment: Theme.faint
+        case .number: Theme.codeNumber
+        case .type: Theme.codeType
         }
     }
 }
@@ -94,20 +103,20 @@ private struct BlockView: View {
         case .paragraph(let text): InlineText(text)
         case .heading(let level, let text):
             InlineText(text)
-                .font(level == 1 ? .title2.weight(.semibold) : level == 2 ? .title3.weight(.semibold) : .headline)
-                .padding(.top, 4)
+                .titleFont(level == 1 ? 19 : level == 2 ? 16 : 14)
+                .padding(.top, level < 3 ? 6 : 2)
                 .accessibilityAddTraits(.isHeader)
         case .list(let items): ListBlock(items: items)
         case .quote(let blocks):
             // Type erased: quotes contain blocks, and a view cannot contain its own type.
             AnyView(BlockList(blocks: blocks))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.secondary)
                 .padding(.leading, 12)
-                .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 3) }
+                .overlay(alignment: .leading) { Capsule().fill(Theme.hairline).frame(width: 2.5) }
         case .code(let language, let text): CodeBlock(language: language, text: text)
         case .math(let text): MathBlock(source: text)
         case .table(let table): TableBlock(table: table)
-        case .divider: Divider()
+        case .divider: Hairline().padding(.vertical, 4)
         }
     }
 }
@@ -121,6 +130,7 @@ private struct InlineText: View {
             .textSelection(.enabled)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
+            .tint(Theme.accentText)
     }
 }
 
@@ -128,10 +138,10 @@ private struct ListBlock: View {
     let items: [MarkdownListItem]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    marker(item.marker).foregroundStyle(.secondary).frame(minWidth: 14, alignment: .trailing)
+                    marker(item.marker).foregroundStyle(Theme.faint).frame(minWidth: 14, alignment: .trailing)
                     InlineText(item.text)
                 }
                 .padding(.leading, CGFloat(min(item.depth, 6)) * 18)
@@ -141,10 +151,16 @@ private struct ListBlock: View {
 
     @ViewBuilder private func marker(_ marker: MarkdownListItem.Marker) -> some View {
         switch marker {
-        case .bullet: Text(verbatim: "•")
+        case .bullet:
+            Image(systemName: "circle.fill")
+                .font(Typography.symbol(4.5))
+                .foregroundStyle(Theme.faint)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
+                .accessibilityHidden(true)
         case .number(let number): Text(verbatim: "\(number).").monospacedDigit()
         case .task(let done):
-            Image(systemName: done ? "checkmark.square" : "square")
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(done ? Theme.positive : Theme.faint)
                 .accessibilityLabel(done ? "Done" : "Open")
         }
     }
@@ -157,31 +173,50 @@ private struct CodeBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language ?? "Code").font(.caption).foregroundStyle(.secondary)
+                Text(language ?? "code").font(Typography.mono(10.5)).foregroundStyle(Theme.faint)
                 Spacer()
-                CopyButton(text: text)
+                CopyButton(text: text, size: 22)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            Divider()
-            ScrollView(.horizontal) {
-                Text(RichTextCache.code(text, language: language))
-                    .font(.callout.monospaced())
-                    .textSelection(.enabled)
-                    .fixedSize()
-                    .padding(12)
+            .padding(.leading, 12)
+            .padding(.trailing, 5)
+            .frame(height: 30)
+            if isProse {
+                code.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal) { code.fixedSize() }
+                    .fadesOverflow(Theme.well)
             }
         }
-        .blockBackground()
+        .background(Theme.well, in: .rect(cornerRadius: 10))
+        .clipShape(.rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline) }
+    }
+
+    private var code: some View {
+        Text(RichTextCache.code(text, language: language))
+            .font(Theme.code)
+            .lineSpacing(3)
+            .textSelection(.enabled)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+    }
+
+    /// Notes and prompts arrive as text blocks with very long lines. Those wrap; code does not.
+    private var isProse: Bool {
+        guard [nil, "", "text", "txt", "plain", "plaintext", "markdown", "md"].contains(language) else {
+            return false
+        }
+        return text.split(separator: "\n").contains { $0.count > 90 }
     }
 }
 
 struct CopyButton: View {
     let text: String
+    var size: CGFloat = 24
     @State private var isCopied = false
 
     var body: some View {
-        Button(isCopied ? "Copied" : "Copy", systemImage: isCopied ? "checkmark" : "doc.on.doc") {
+        Button(isCopied ? "Copied" : "Copy", systemImage: isCopied ? "checkmark" : "square.on.square") {
             Clipboard.copy(text)
             isCopied = true
             Task {
@@ -189,9 +224,9 @@ struct CopyButton: View {
                 isCopied = false
             }
         }
-        .buttonStyle(.plain)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .buttonStyle(.icon(size: size, isActive: isCopied))
+        .contentTransition(.symbolEffect(.replace))
+        .help(isCopied ? "Copied" : "Copy")
     }
 }
 
@@ -201,32 +236,35 @@ private struct MathBlock: View {
     var body: some View {
         ScrollView(.horizontal) {
             Text(MathText.render(source))
-                .font(.system(.title3, design: .serif))
+                .font(Typography.math(16))
                 .textSelection(.enabled)
                 .fixedSize()
-                .padding(12)
+                .padding(.vertical, 4)
         }
-        .blockBackground()
         .contextMenu { Button("Copy LaTeX") { Clipboard.copy(source) } }
     }
 }
 
 private struct TableBlock: View {
     let table: MarkdownTable
-    private static let maximumColumnWidth: CGFloat = 340
+    private static let maximumColumnWidth: CGFloat = 300
 
     var body: some View {
         ScrollView(.horizontal) {
-            Grid(horizontalSpacing: 20, verticalSpacing: 8) {
-                GridRow { cells(table.header).font(.callout.weight(.semibold)) }
+            Grid(horizontalSpacing: 24, verticalSpacing: 8) {
+                GridRow {
+                    cells(table.header)
+                        .font(Typography.text(12, .semibold))
+                        .foregroundStyle(Theme.secondary)
+                }
                 ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    GridRow(alignment: .top) { cells(row).font(.callout) }
+                    Hairline().gridCellUnsizedAxes(.horizontal)
+                    GridRow(alignment: .top) { cells(row).font(Theme.row) }
                 }
             }
-            .padding(12)
+            .padding(.vertical, 6)
         }
-        .blockBackground()
+        .fadesOverflow(Theme.bubble)
         .contextMenu { Button("Copy Table") { Clipboard.copy(tabSeparated) } }
     }
 
@@ -271,12 +309,28 @@ private struct CappedWidth: Layout {
     }
 }
 
-extension View {
-    fileprivate func blockBackground() -> some View {
-        background(Color(nsColor: .textBackgroundColor), in: .rect(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor))
+/// Shows that there is more to the side, until the reader has scrolled to it.
+private struct OverflowFade: ViewModifier {
+    let color: Color
+    @State private var hasMore = false
+
+    func body(content: Content) -> some View {
+        content
+            .scrollIndicators(.automatic)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxX < geometry.contentSize.width - 2
+            } action: { _, more in
+                hasMore = more
             }
-            .clipShape(.rect(cornerRadius: 10))
+            .overlay(alignment: .trailing) {
+                LinearGradient(colors: [color.opacity(0), color], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+                    .opacity(hasMore ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
     }
+}
+
+extension View {
+    fileprivate func fadesOverflow(_ color: Color) -> some View { modifier(OverflowFade(color: color)) }
 }

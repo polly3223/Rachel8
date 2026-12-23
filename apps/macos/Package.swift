@@ -11,13 +11,17 @@ var targets: [Target] = [
         name: "RachelCoreTests", dependencies: ["RachelCore"], resources: [.copy("Fixtures")]),
 ]
 
-// The desktop app needs AppKit. Leaving it out elsewhere lets the shared core build and test anywhere.
+// The rest needs Apple frameworks. Leaving it out elsewhere lets the shared core build and test anywhere.
 #if os(macOS)
+products.append(.library(name: "RachelBrand", targets: ["RachelBrand"]))
 products.append(.executable(name: "RachelMac", targets: ["RachelMac"]))
-targets.append(
+targets.append(contentsOf: [
+    // The logo and typefaces, without AppKit, so an iPhone app can use the same ones.
+    .target(name: "RachelBrand", resources: [.copy("Assets")]),
+    .testTarget(name: "RachelBrandTests", dependencies: ["RachelBrand"]),
     .executableTarget(
         name: "RachelMac",
-        dependencies: ["RachelCore"],
+        dependencies: ["RachelBrand", "RachelCore"],
         linkerSettings: [
             .linkedFramework("AppKit"),
             .linkedFramework("AVFoundation"),
@@ -26,8 +30,8 @@ targets.append(
             .linkedFramework("UserNotifications"),
             .linkedFramework("WebKit"),
         ]
-    )
-)
+    ),
+])
 #endif
 
 let package = Package(

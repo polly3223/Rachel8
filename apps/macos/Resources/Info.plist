@@ -8,6 +8,8 @@
 	<string>Rachel</string>
 	<key>CFBundleExecutable</key>
 	<string>RachelMac</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.rachel.macos</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -1,3 +1,4 @@
+import RachelBrand
 import RachelCore
 import SwiftUI
 
@@ -12,44 +13,42 @@ struct PairingView: View {
     @State private var isPairing = false
 
     var body: some View {
-        VStack(spacing: 24) {
-            VStack(spacing: 8) {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 40))
-                    .foregroundStyle(.tint)
-                Text("Connect to Rachel").font(.title.weight(.semibold))
-                Text("Run `bun run pair` on your server, then enter the code shown there.")
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 28) {
+            VStack(spacing: 6) {
+                RibbonMark(size: 84).padding(.bottom, 10)
+                Text("Connect to Rachel").titleFont(22)
+                Text(InlineMarkdown.attributed("Run `bun run pair` on your server to get a code."))
+                    .font(Theme.row)
+                    .foregroundStyle(Theme.secondary)
                     .multilineTextAlignment(.center)
             }
-            Form {
-                TextField("Server", text: $server, prompt: Text("https://api.example.com"))
-                TextField("Pairing code", text: $code, prompt: Text("XXXXX-XXXXX"))
-                    .font(.body.monospaced())
-                TextField("Device name", text: $deviceName)
+            VStack(spacing: 14) {
+                PairingField(title: "Server", prompt: "https://api.example.com", text: $server)
+                PairingField(title: "Pairing code", prompt: "XXXXX-XXXXX", text: $code, isCode: true)
+                PairingField(title: "Name of this Mac", prompt: "Mac", text: $deviceName)
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(height: 170)
             .disabled(isPairing)
             .onSubmit(pair)
 
-            if let message = error ?? reason {
-                Text(message).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
-            }
-            Button(action: pair) {
-                if isPairing {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text("Connect").frame(minWidth: 120)
+            VStack(spacing: 14) {
+                Button(action: pair) {
+                    if isPairing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("Connect")
+                    }
+                }
+                .buttonStyle(WideButtonStyle())
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canPair)
+                if let message = error ?? reason {
+                    Text(message).font(Theme.row).foregroundStyle(Theme.negative)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
-            .disabled(!canPair)
         }
-        .frame(maxWidth: 440)
+        .frame(width: 320)
         .padding(32)
         .onAppear { if let url = store.serverURL { server = url.absoluteString } }
     }
@@ -71,6 +70,33 @@ struct PairingView: View {
                     ? "The server cannot be reached. Check the address." : failure.localizedDescription
             }
             isPairing = false
+        }
+    }
+}
+
+private struct PairingField: View {
+    let title: String
+    let prompt: String
+    @Binding var text: String
+    var isCode = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(Typography.text(12, .medium)).foregroundStyle(Theme.secondary)
+                .accessibilityHidden(true)
+            HintedField(title: title, hint: prompt, text: $text)
+                .font(isCode ? Typography.mono(13.5) : Theme.message)
+                .focused($isFocused)
+                .padding(.horizontal, 11)
+                .frame(height: 36)
+                .background(Theme.fill, in: .rect(cornerRadius: 9))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(isFocused ? Theme.accent : Theme.hairline, lineWidth: isFocused ? 1.5 : 1)
+                }
+                .contentShape(.rect)
+                .onTapGesture { isFocused = true }
         }
     }
 }

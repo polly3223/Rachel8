@@ -42,8 +42,11 @@ cd "$(dirname "$0")"
 
 echo "Building ${APP_NAME}..."
 swift build -c release --product "$EXECUTABLE"
-binary="$(swift build -c release --product "$EXECUTABLE" --show-bin-path)/${EXECUTABLE}"
+products="$(swift build -c release --product "$EXECUTABLE" --show-bin-path)"
+binary="${products}/${EXECUTABLE}"
+brand="${products}/Rachel_RachelBrand.bundle"
 [ -x "$binary" ] || fail "the build did not produce ${EXECUTABLE}"
+[ -d "$brand" ] || fail "the build did not produce the logo and fonts"
 
 # Assemble and sign beside nothing else, so a failure never leaves a half-installed app.
 staging="$(mktemp -d)"
@@ -53,6 +56,9 @@ mkdir -p "${bundle}/Contents/MacOS" "${bundle}/Contents/Resources"
 cp "$binary" "${bundle}/Contents/MacOS/${EXECUTABLE}"
 cp Resources/Info.plist "${bundle}/Contents/Info.plist"
 plutil -lint -s "${bundle}/Contents/Info.plist"
+cp -R "$brand" "${bundle}/Contents/Resources/"
+swift Resources/make-icon.swift "${brand}/Assets/logo.svg" "${staging}/AppIcon.iconset"
+iconutil -c icns -o "${bundle}/Contents/Resources/AppIcon.icns" "${staging}/AppIcon.iconset"
 codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$bundle"
 codesign --verify --strict "$bundle"
 

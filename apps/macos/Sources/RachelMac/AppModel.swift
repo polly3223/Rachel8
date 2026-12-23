@@ -7,6 +7,13 @@ enum SidePane: String {
     case stage, control
 }
 
+enum ControlTab: String, CaseIterable, Identifiable {
+    case now = "Now"
+    case todo = "To-Do"
+    case settings = "Settings"
+    var id: String { rawValue }
+}
+
 /// What the stage beside the chat is showing.
 enum StageItem: Equatable {
     case canvas
@@ -24,6 +31,7 @@ final class AppModel {
     @ObservationIgnored let notifications = NotificationBridge()
 
     var pane: SidePane?
+    var controlTab = ControlTab.now
     var stageItem: StageItem = .canvas
     var isStageExpanded = false
     var isSearchOpen = false
@@ -92,6 +100,12 @@ final class AppModel {
     func open(_ item: StageItem) {
         stageItem = item
         pane = .stage
+    }
+
+    func show(_ tab: ControlTab) {
+        controlTab = tab
+        pane = .control
+        isStageExpanded = false
     }
 
     private func registerHotKey() {

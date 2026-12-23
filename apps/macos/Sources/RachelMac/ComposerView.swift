@@ -1,11 +1,12 @@
 import AppKit
+import RachelBrand
 import RachelCore
 import SwiftUI
 
 struct ComposerView: View {
     @Environment(AppModel.self) private var model
     @Environment(RachelStore.self) private var store
-    @State private var textHeight: CGFloat = 22
+    @State private var textHeight = ComposerTextView.minimumHeight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -13,43 +14,46 @@ struct ComposerView: View {
             if !model.attachments.isEmpty { attachmentRow }
             if model.recorder.isRecording { RecordingBar() } else { inputRow }
         }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16).strokeBorder(Color(nsColor: .separatorColor))
-        }
+        .padding(7)
+        .background(Theme.raised, in: .rect(cornerRadius: 21, style: .continuous))
+        .floating(cornerRadius: 21)
+        .animation(.snappy(duration: 0.2), value: model.replyTarget?.id)
+        .animation(.snappy(duration: 0.2), value: model.attachments.map(\.id))
     }
 
     private var attachmentRow: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 ForEach(model.attachments) { AttachmentChip(attachment: $0) }
             }
         }
         .scrollIndicators(.hidden)
+        .clipShape(.rect(cornerRadius: 14))
     }
 
     private var inputRow: some View {
         @Bindable var model = model
-        return HStack(alignment: .bottom, spacing: 8) {
+        return HStack(alignment: .bottom, spacing: 6) {
             Menu {
                 Button("Attach Files...", systemImage: "paperclip") { model.chooseFiles() }
                 Button("Capture Screenshot", systemImage: "camera.viewfinder") {
                     Task { await model.captureScreenshot() }
                 }
             } label: {
-                Image(systemName: "plus.circle").font(.title2)
+                Label("Attach", systemImage: "plus")
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
             .menuIndicator(.hidden)
+            .buttonStyle(.icon)
             .fixedSize()
-            .accessibilityLabel("Attach")
+            .help("Attach files or a screenshot")
 
             ZStack(alignment: .topLeading) {
                 if model.draft.isEmpty {
-                    Text(store.activeChatRun == nil ? "Message Rachel" : "Add to the current work")
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 3)
+                    Text(placeholder)
+                        .font(Theme.message)
+                        .foregroundStyle(Theme.faint)
+                        .frame(height: ComposerTextView.minimumHeight)
                         .allowsHitTesting(false)
                 }
                 ComposerTextField(
@@ -57,30 +61,29 @@ struct ComposerView: View {
                     onSend: { Task { await model.sendDraft() } },
                     onFiles: { model.attach($0) },
                     onImage: { model.attachImage($0, fileExtension: $1) })
-                    .frame(height: min(max(textHeight, 22), 220))
+                    .frame(height: min(max(textHeight, ComposerTextView.minimumHeight), 220))
             }
 
-            if model.canSend {
-                Button("Send", systemImage: "arrow.up.circle.fill") {
-                    Task { await model.sendDraft() }
-                }
-                .foregroundStyle(.tint)
-                .help("Send (Return)")
-                .composerButton()
-            } else {
+            if !model.canSend {
                 Button("Record Voice Message", systemImage: "mic") {
                     Task { await model.startRecording() }
                 }
+                .buttonStyle(.icon)
                 .help("Record a voice message")
-                .composerButton()
+            }
+            if let run = store.activeChatRun { StopButton(item: run, size: 28) }
+            if model.canSend || store.activeChatRun == nil {
+                Button("Send", systemImage: "arrow.up") { Task { await model.sendDraft() } }
+                    .buttonStyle(RoundButtonStyle(isProminent: model.canSend))
+                    .disabled(!model.canSend)
+                    .opacity(model.canSend ? 1 : 0.45)
+                    .help(store.activeChatRun == nil ? "Send (Return)" : "Add to the current work (Return)")
             }
         }
     }
-}
 
-extension View {
-    fileprivate func composerButton() -> some View {
-        labelStyle(.iconOnly).buttonStyle(.plain).font(.title2)
+    private var placeholder: String {
+        store.activeChatRun == nil ? "Message Rachel" : "Add to the current work"
     }
 }
 
@@ -89,18 +92,20 @@ private struct ReplyChip: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 8) {
-            Capsule().fill(.tint).frame(width: 3, height: 28)
+        HStack(spacing: 9) {
+            Capsule().fill(Theme.accent).frame(width: 2.5, height: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text(message.role == .user ? "You" : "Rachel").font(.caption.weight(.semibold))
-                Text(MessageSummary.text(message)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(message.role == .user ? "You" : "Rachel").font(Typography.text(11.5, .semibold))
+                Text(MessageSummary.text(message)).font(Typography.text(12)).foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
-            Button("Cancel Reply", systemImage: "xmark.circle.fill") { model.replyTarget = nil }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("Cancel Reply", systemImage: "xmark") { model.replyTarget = nil }
+                .buttonStyle(.icon(size: 22))
         }
+        .padding(.leading, 9)
+        .padding(.trailing, 3)
+        .padding(.top, 3)
     }
 }
 
@@ -110,30 +115,33 @@ private struct AttachmentChip: View {
     @Environment(RachelStore.self) private var store
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 9) {
             if attachment.kind == .image {
-                LocalImage(url: store.queue.file(for: attachment), maxPixels: 80)
-                    .frame(width: 32, height: 32)
-                    .clipShape(.rect(cornerRadius: 6))
+                LocalImage(url: store.queue.file(for: attachment), maxPixels: 96)
+                    .frame(width: 36, height: 36)
+                    .clipShape(.rect(cornerRadius: 8))
             } else {
-                Image(systemName: attachment.kind.symbol).foregroundStyle(.secondary)
+                Image(systemName: attachment.kind.symbol)
+                    .foregroundStyle(Theme.accentText)
+                    .frame(width: 36, height: 36)
+                    .background(Theme.wash, in: .rect(cornerRadius: 8))
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(attachment.fileName).font(.caption).lineLimit(1).truncationMode(.middle)
+                Text(attachment.fileName).font(Typography.text(12, .medium)).lineLimit(1)
+                    .truncationMode(.middle)
                 if let progress = store.transferProgress[attachment.id] {
                     ProgressView(value: progress).controlSize(.mini)
                 } else {
-                    Text(attachment.sizeBytes.fileSize).font(.caption2).foregroundStyle(.secondary)
+                    Text(attachment.sizeBytes.fileSize).font(Typography.mono(10.5)).foregroundStyle(Theme.faint)
                 }
             }
             .frame(maxWidth: 150, alignment: .leading)
-            Button("Remove", systemImage: "xmark.circle.fill") { model.remove(attachment) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+            Button("Remove", systemImage: "xmark") { model.remove(attachment) }
+                .buttonStyle(.icon(size: 20))
         }
-        .padding(6)
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+        .padding(5)
+        .padding(.trailing, 2)
+        .background(Theme.fill, in: .rect(cornerRadius: 13))
     }
 }
 
@@ -141,28 +149,31 @@ private struct RecordingBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button("Cancel Recording", systemImage: "trash") { model.recorder.cancel() }
+        HStack(spacing: 10) {
+            Button("Cancel Recording", systemImage: "xmark") { model.recorder.cancel() }
                 .keyboardShortcut(.cancelAction)
+                .buttonStyle(.icon)
                 .help("Cancel (Escape)")
-                .composerButton()
-            Circle().fill(.red).frame(width: 8, height: 8)
-            Text(model.recorder.elapsed.clock).monospacedDigit()
-            HStack(alignment: .center, spacing: 2) {
+            Image(systemName: "circle.fill")
+                .font(Typography.symbol(8))
+                .foregroundStyle(Theme.negative)
+                .symbolEffect(.pulse, options: .repeating)
+                .accessibilityHidden(true)
+            Text(model.recorder.elapsed.clock).font(Typography.mono(13))
+            HStack(alignment: .center, spacing: 2.5) {
                 ForEach(Array(model.recorder.levels.enumerated()), id: \.offset) { _, level in
-                    Capsule().fill(.tint).frame(width: 3, height: 3 + CGFloat(level) * 20)
+                    Capsule().fill(Theme.waveform).frame(width: 2.5, height: 3 + CGFloat(level) * 20)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 24, alignment: .trailing)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .trailing)
             .clipped()
             .accessibilityHidden(true)
-            Button("Send Voice Message", systemImage: "arrow.up.circle.fill") {
+            Button("Send Voice Message", systemImage: "arrow.up") {
                 Task { await model.sendRecording() }
             }
             .keyboardShortcut(.defaultAction)
-            .foregroundStyle(.tint)
+            .buttonStyle(RoundButtonStyle())
             .help("Send (Return)")
-            .composerButton()
         }
     }
 }
@@ -198,6 +209,7 @@ private struct ComposerTextField: NSViewRepresentable {
         coordinator.parent = self
         view.onFiles = onFiles
         view.onImage = onImage
+        view.onWidthChange = { [weak coordinator] in coordinator?.measure($0) }
         // Never replace text while an input method is still composing a character.
         if view.string != text && !view.hasMarkedText() {
             view.string = text
@@ -245,6 +257,11 @@ private struct ComposerTextField: NSViewRepresentable {
 private final class ComposerTextView: NSTextView {
     var onFiles: (([URL]) -> Void)?
     var onImage: ((Data, String) -> Void)?
+    /// Text wraps differently at another width, and a new field learns its width only here.
+    var onWidthChange: ((ComposerTextView) -> Void)?
+    /// One line of text, exactly as tall as the buttons beside it.
+    static let minimumHeight: CGFloat = 28
+
     /// A text view does not own the storage it was built with.
     private var ownedStorage: NSTextStorage?
 
@@ -261,9 +278,10 @@ private final class ComposerTextView: NSTextView {
         view.isRichText = false
         view.allowsUndo = true
         view.drawsBackground = false
-        view.font = .preferredFont(forTextStyle: .body)
-        view.textColor = .labelColor
-        view.textContainerInset = NSSize(width: 0, height: 3)
+        view.font = Typography.platformText(14).map { $0 as NSFont } ?? .systemFont(ofSize: 14)
+        view.textColor = NSColor(Theme.ink)
+        view.textContainerInset = NSSize(width: 0, height: 5.5)
+        view.insertionPointColor = NSColor(Theme.accent)
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]
@@ -275,8 +293,14 @@ private final class ComposerTextView: NSTextView {
         return view
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.width
+        super.setFrameSize(newSize)
+        if frame.width != oldWidth { onWidthChange?(self) }
+    }
+
     var contentHeight: CGFloat {
-        guard let layoutManager, let textContainer else { return 22 }
+        guard let layoutManager, let textContainer else { return Self.minimumHeight }
         layoutManager.ensureLayout(for: textContainer)
         return ceil(layoutManager.usedRect(for: textContainer).height + textContainerInset.height * 2)
     }

@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Observation
+import RachelBrand
 import RachelCore
 import SwiftUI
 @preconcurrency import UserNotifications
@@ -130,9 +131,21 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
+        item.button?.image = Self.mark
         item.button?.imagePosition = .imageLeading
         observe()
     }
+
+    /// A template, so the menu bar colors it to suit the wallpaper behind it.
+    private static let mark: NSImage? = {
+        let image =
+            BrandAssets.monochromeLogo.flatMap(NSImage.init(contentsOf:))
+            ?? NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: nil)
+        image?.size = NSSize(width: 17, height: 17)
+        image?.isTemplate = true
+        image?.accessibilityDescription = "Rachel"
+        return image
+    }()
 
     /// Redraws once per change; observation has to be renewed after each one.
     private func observe() {
@@ -145,9 +158,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func refresh() {
         let count = model.store.activeRuns.count
-        let symbol = count > 0 ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
-        item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Rachel")
-        item.button?.image?.isTemplate = true
         item.button?.title = count > 0 ? " \(count)" : ""
         item.button?.toolTip = statusText
     }
@@ -236,7 +246,10 @@ final class QuickAskController: NSObject, NSWindowDelegate {
         let view = QuickAskView(
             onSubmit: { [weak self] text in self?.submit(text) },
             onCancel: { [weak self] in self?.panel.orderOut(nil) })
-        panel.contentView = NSHostingView(rootView: view)
+        let content = NSHostingView(rootView: view)
+        // Without this the hidden title bar adds an empty strip under the field.
+        content.safeAreaRegions = []
+        panel.contentView = content
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameTopLeftPoint(
                 NSPoint(x: screen.midX - panel.frame.width / 2, y: screen.maxY - screen.height * 0.22))
@@ -259,22 +272,29 @@ private struct QuickAskView: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "bubble.left.fill").foregroundStyle(.tint)
-            TextField("Ask Rachel", text: $text)
-                .textFieldStyle(.plain)
-                .font(.title2)
+        HStack(spacing: 14) {
+            HintedField(title: "Ask Rachel", hint: "Ask Rachel", text: $text)
+                .font(Typography.text(20))
                 .focused($isFocused)
-                .onSubmit {
-                    let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !message.isEmpty { onSubmit(message) }
-                }
+                .onSubmit(submit)
+            Button("Send", systemImage: "arrow.up", action: submit)
+                .buttonStyle(RoundButtonStyle(size: 30, isProminent: !message.isEmpty))
+                .disabled(message.isEmpty)
         }
-        .padding(.horizontal, 20)
+        .padding(.leading, 22)
+        .padding(.trailing, 16)
         .frame(width: 620, height: 64)
-        .background(.regularMaterial)
+        .background {
+            // Mostly solid: with less, shapes behind the panel show through as stains.
+            Theme.raised.opacity(0.88).background { VisualEffect(material: .popover) }
+        }
+        .rachelStyle()
         .ignoresSafeArea()
         .onExitCommand(perform: onCancel)
         .onAppear { isFocused = true }
     }
+
+    private var message: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func submit() { if !message.isEmpty { onSubmit(message) } }
 }

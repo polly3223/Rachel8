@@ -1,6 +1,7 @@
 import AVKit
 import AppKit
 import PDFKit
+import RachelBrand
 import RachelCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -8,29 +9,33 @@ import WebKit
 
 /// Canvases, documents and images, beside the chat or across the whole window.
 struct StageView: View {
+    let isCovering: Bool
     @Environment(AppModel.self) private var model
     @Environment(RachelStore.self) private var store
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            PaneHeader(isCovering: isCovering) {
                 title
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 if let document { DocumentActions(document: document) }
                 Button(
                     model.isStageExpanded ? "Show Chat" : "Expand",
                     systemImage: model.isStageExpanded
                         ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
                 ) { model.isStageExpanded.toggle() }
-                    .labelStyle(.iconOnly)
+                    .buttonStyle(.icon)
                     .help(model.isStageExpanded ? "Show the chat" : "Use the whole window")
+                Rectangle().fill(Theme.hairline).frame(width: 1, height: 16).padding(.leading, 2)
             }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            Divider()
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Hairline()
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    if case .version(let version) = model.stageItem { VersionBar(version: version.version) }
+                }
         }
+        .background(Theme.canvas)
     }
 
     @ViewBuilder private var title: some View {
@@ -38,8 +43,12 @@ struct StageView: View {
         case .canvas, .version: CanvasPicker()
         case .file(let media):
             Button("Back to Canvas", systemImage: "chevron.left") { model.stageItem = .canvas }
-                .labelStyle(.iconOnly)
-            Text(media.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
+                .buttonStyle(.icon(size: 24))
+                .help("Back to the canvas")
+                .padding(.leading, -6)
+            Text(media.fileName).font(Typography.text(13, .semibold)).lineLimit(1)
+                .truncationMode(.middle)
+                .help(media.fileName)
         }
     }
 
@@ -49,28 +58,11 @@ struct StageView: View {
             if let html = store.canvas?.html {
                 CanvasWebView(html: html)
             } else {
-                ContentUnavailableView(
-                    "No canvas yet", systemImage: "rectangle.on.rectangle",
-                    description: Text("Ask Rachel for a page, a plan or a dashboard."))
+                EmptyPane(
+                    symbol: "rectangle.on.rectangle.angled", title: "No canvas yet",
+                    detail: "Ask Rachel for a page, a plan or a dashboard.")
             }
-        case .version(let version):
-            VStack(spacing: 0) {
-                HStack {
-                    Text("Viewing a saved version").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Make Current") {
-                        Task {
-                            await store.activateCanvas(version.version.slug)
-                            model.stageItem = .canvas
-                        }
-                    }
-                }
-                .font(.callout)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                Divider()
-                CanvasWebView(html: version.html)
-            }
+        case .version(let version): CanvasWebView(html: version.html)
         case .file(let media): MediaStage(media: media).id(media.id)
         }
     }
@@ -86,9 +78,60 @@ struct StageView: View {
     }
 }
 
+struct EmptyPane: View {
+    let symbol: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(Typography.symbol(26, .light))
+                .foregroundStyle(Theme.faint)
+                .padding(.bottom, 8)
+            Text(title).titleFont(14)
+            Text(detail).font(Theme.row).foregroundStyle(Theme.secondary).multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Floats over an older version, so reading one never moves the page.
+private struct VersionBar: View {
+    let version: CanvasVersion
+    @Environment(AppModel.self) private var model
+    @Environment(RachelStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(version.version.map { "Viewing v\($0)" } ?? "Viewing a saved version")
+                .font(Typography.text(12))
+                .foregroundStyle(Theme.secondary)
+                .padding(.trailing, 6)
+            Button("Back to Current") { model.stageItem = .canvas }.buttonStyle(.quiet)
+            Button("Make Current") {
+                Task {
+                    await store.activateCanvas(version.slug)
+                    model.stageItem = .canvas
+                }
+            }
+            .buttonStyle(.quiet(.prominent))
+        }
+        .lineLimit(1)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: .capsule)
+        .floating(cornerRadius: 18, shadow: 0.16)
+        .padding(16)
+    }
+}
+
 private struct CanvasPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(RachelStore.self) private var store
+    @State private var isHovering = false
 
     var body: some View {
         let versions = store.canvas?.versions ?? []
@@ -107,17 +150,44 @@ private struct CanvasPicker: View {
                 }
             }
         } label: {
-            Text(current).font(.headline).lineLimit(1)
+            HStack(spacing: 6) {
+                Text(title).font(Typography.text(13, .semibold)).lineLimit(1)
+                if let number {
+                    Text(verbatim: "v\(number)")
+                        .font(Theme.number)
+                        .foregroundStyle(Theme.faint)
+                        .fixedSize()
+                }
+                Image(systemName: "chevron.down")
+                    .font(Typography.symbol(9, .bold))
+                    .foregroundStyle(Theme.faint)
+            }
+            .padding(.vertical, 5)
+            .padding(.horizontal, 8)
+            .background(isHovering ? Theme.hover : .clear, in: .rect(cornerRadius: 7))
+            .contentShape(.rect)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize(horizontal: false, vertical: true)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .padding(.leading, -8)
+        .onHover { isHovering = $0 }
+        .disabled(versions.isEmpty)
+        .help(title)
         .accessibilityLabel("Canvas version")
     }
 
-    private var current: String {
-        if case .version(let document) = model.stageItem { return label(document.version) }
+    private var shown: CanvasVersion? {
+        if case .version(let document) = model.stageItem { return document.version }
+        return store.canvas?.versions.first(where: \.active)
+    }
+
+    private var title: String {
+        if case .version(let document) = model.stageItem { return document.version.title }
         return store.canvas?.canvas?.title ?? "Canvas"
     }
+
+    private var number: Int? { shown?.version }
 
     private func label(_ version: CanvasVersion) -> String {
         let suffix = version.version.map { " v\($0)" } ?? ""
@@ -162,9 +232,8 @@ private struct MediaStage: View {
             if let file {
                 viewer(file)
             } else if let error {
-                ContentUnavailableView(
-                    "Could not open this file", systemImage: "exclamationmark.triangle",
-                    description: Text(error))
+                EmptyPane(
+                    symbol: "exclamationmark.triangle", title: "Could not open this file", detail: error)
             } else {
                 ProgressView(value: store.transferProgress[media.id]).frame(width: 200)
             }
@@ -204,21 +273,24 @@ private struct MediaStage: View {
                 ScrollView {
                     Group {
                         if media.mimeType == "text/markdown" {
-                            RichText(source: text)
+                            RichText(source: text).font(Theme.message)
                         } else {
-                            Text(text).font(.callout.monospaced()).textSelection(.enabled)
+                            Text(text).font(Theme.code).lineSpacing(3)
+                                .textSelection(.enabled)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(28)
                 }
             } else {
-                ContentUnavailableView {
-                    Label(media.fileName, systemImage: media.kind.symbol)
-                } description: {
-                    Text(media.sizeBytes.fileSize)
-                } actions: {
+                VStack(spacing: 14) {
+                    EmptyPane(
+                        symbol: media.kind.symbol, title: media.fileName, detail: media.sizeBytes.fileSize
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                        .buttonStyle(.quiet)
                 }
             }
         }
@@ -348,17 +420,20 @@ private struct DocumentActions: View {
     @State private var shareRequest: ShareRequest?
 
     var body: some View {
-        Button("Copy", systemImage: "doc.on.doc") { run(copy) }
-            .labelStyle(.iconOnly)
-            .help("Copy")
-        Button("Save", systemImage: "square.and.arrow.down") { run(save) }
-            .labelStyle(.iconOnly)
-            .help("Save a copy")
-        Button("Share", systemImage: "square.and.arrow.up") {
-            run { shareRequest = ShareRequest(url: $0) }
+        Menu {
+            Button("Copy", systemImage: "square.on.square") { run(copy) }
+            Button("Save a Copy...", systemImage: "square.and.arrow.down") { run(save) }
+            Button("Share...", systemImage: "square.and.arrow.up") {
+                run { shareRequest = ShareRequest(url: $0) }
+            }
+        } label: {
+            Label("Copy, save or share", systemImage: "square.and.arrow.up")
         }
-        .labelStyle(.iconOnly)
-        .help("Share")
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.icon)
+        .fixedSize()
+        .help("Copy, save or share")
         .background { SharingAnchor(request: shareRequest) }
     }
 
@@ -456,7 +531,11 @@ struct CanvasWebView: NSViewRepresentable {
         view.uiDelegate = context.coordinator
         view.allowsMagnification = true
         view.allowsBackForwardNavigationGestures = false
-        view.underPageBackgroundColor = .textBackgroundColor
+        view.underPageBackgroundColor = NSColor(Theme.canvas)
+        // A page without a background of its own shows the app's, not the browser's gray.
+        if view.responds(to: Selector(("_setDrawsBackground:"))) {
+            view.setValue(false, forKey: "drawsBackground")
+        }
         return view
     }
 

@@ -86,7 +86,11 @@ In the app, enter the server address, the code and a name for this Mac.
 - An ad-hoc signature changes with every build. After reinstalling, macOS may ask again for Keychain,
   microphone or Screen Recording access. For a stable identity, create a self-signed code signing
   certificate in Keychain Access and run `RACHEL_SIGN_IDENTITY="<certificate name>" ./install.sh`.
-- The app has no custom icon yet.
+- `RachelBrand` holds the logo (`Assets/logo.svg`, `favicon.svg`, `logo-mono.svg`) and the Geist typefaces
+  (SIL Open Font License, `Assets/Fonts/OFL.txt`), without AppKit, so an iPhone app can use the same files.
+  `install.sh` draws the app icon from `logo.svg` with `Resources/make-icon.swift`: change that one file and
+  the icon, the pairing screen and the title bar follow. If a typeface is missing, the app logs it and uses
+  the system one.
 - Math is shown as readable Unicode, not typeset LaTeX. "Copy LaTeX" keeps the original.
 - Local data is in `~/Library/Application Support/Rachel` and `~/Library/Caches/Rachel`. Tokens are only in
   the Keychain. "Unpair This Mac" removes all of it.

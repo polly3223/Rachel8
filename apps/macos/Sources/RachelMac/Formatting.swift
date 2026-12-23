@@ -9,12 +9,34 @@ extension TimeInterval {
     }
 }
 
+extension TimeInterval {
+    /// How long something has been going on. Units keep it from looking like a time of day.
+    var elapsed: String {
+        let seconds = isFinite ? Int(max(0, self)) : 0
+        if seconds < 60 { return "\(seconds)s" }
+        if seconds < 3_600 { return "\(seconds / 60)m" }
+        return "\(seconds / 3_600)h \(seconds % 3_600 / 60)m"
+    }
+}
+
 extension Int {
     var fileSize: String { Int64(self).formatted(.byteCount(style: .file)) }
 
     /// A server timestamp as short relative text, for example "5 min. ago".
     var relativeTime: String {
         millisecondsDate.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
+    }
+
+    /// When something is due, naming the day only as precisely as needed.
+    var dueTime: String {
+        let date = millisecondsDate
+        let time = date.formatted(.dateTime.hour().minute())
+        if Calendar.current.isDateInToday(date) { return time }
+        if Calendar.current.isDateInTomorrow(date) { return "Tomorrow \(time)" }
+        if date.timeIntervalSinceNow < 6 * 86_400 {
+            return "\(date.formatted(.dateTime.weekday(.wide))) \(time)"
+        }
+        return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
     }
 
     var dateAndTime: String { millisecondsDate.formatted(date: .abbreviated, time: .shortened) }

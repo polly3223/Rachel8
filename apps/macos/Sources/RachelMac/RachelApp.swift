@@ -1,5 +1,6 @@
 import AppKit
 import Network
+import RachelBrand
 import RachelCore
 import SwiftUI
 
@@ -15,7 +16,7 @@ struct RachelApp: App {
                 .frame(minWidth: 480, minHeight: 480)
         }
         .defaultSize(width: 1180, height: 780)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .commands { AppCommands(model: delegate.model) }
     }
 }
@@ -35,7 +36,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
         }
         CommandGroup(after: .toolbar) {
-            Button("Search Memory") { model.toggleSearch() }
+            Button("Search and Commands") { model.toggleSearch() }
                 .keyboardShortcut("k")
             Button("Canvas") { model.toggle(.stage) }
                 .keyboardShortcut("1")
@@ -51,6 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var statusItem: StatusItemController?
     private let network = NWPathMonitor()
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Before the first window measures its text.
+        let missing = BrandFont.allCases.filter { !BrandFont.available.contains($0) }
+        if !missing.isEmpty {
+            NSLog("Using system fonts, not found: %@", missing.map(\.rawValue).joined(separator: ", "))
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when started with `swift run`, where there is no bundle to say so.
