@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { Context } from "grammy";
 import type { BotFullInfo, Message } from "grammy/types";
@@ -6,6 +9,7 @@ import type { BotFullInfo, Message } from "grammy/types";
 import { getStore } from "../../ai/session-store.ts";
 import { bot } from "../bot.ts";
 import { telegram } from "../delivery.ts";
+import { splitAudioFile } from "./audio-split.ts";
 import {
   acceptMessage,
   buildInput,
@@ -177,8 +181,8 @@ test("useNativeMedia enables native audio/video within duration and size limits"
   expect(useNativeMedia("video", NATIVE_VIDEO_MAX_SECONDS + 1, 2_000_000)).toBe(false);
 });
 
-test("skips Groq transcription for short voice notes and instructs native read_file", async () => {
-  let transcribed = 0;
+test("skips audio splitting for short voice notes and instructs native read_file", async () => {
+  let splitCalls = 0;
   const voiceMsg = {
     ...message(601),
     text: undefined,
@@ -186,20 +190,20 @@ test("skips Groq transcription for short voice notes and instructs native read_f
   } as unknown as Message;
   const input = await buildInput({ messages: [voiceMsg] }, undefined, {
     download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
-    transcribe: () => {
-      transcribed += 1;
-      return Promise.resolve("should not run");
+    splitAudio: () => {
+      splitCalls += 1;
+      return Promise.resolve(["/shared/telegram-files/unused-part-01.ogg"]);
     },
   });
-  expect(transcribed).toBe(0);
+  expect(splitCalls).toBe(0);
   expect(input.text).toContain("Attachment saved at: /shared/telegram-files/voice.ogg");
   expect(input.text).toContain(
-    "Native audio attachment (42s): call read_file on /shared/telegram-files/voice.ogg",
+    "Native audio attachment (42s): call read_file on /shared/telegram-files/voice.ogg to listen directly before replying.",
   );
-  expect(input.text).not.toContain("Audio transcript");
+  expect(input.text).not.toContain("split into");
 });
 
-test("falls back to Groq transcription for long or oversized audio recordings", async () => {
+test("splits long or oversized audio recordings into ordered Opus parts for native read_file", async () => {
   const calls: string[] = [];
   const longAudio = {
     ...message(602),
@@ -222,28 +226,179 @@ test("falls back to Groq transcription for long or oversized audio recordings", 
       mime_type: "audio/mp4",
     },
   } as unknown as Message;
-  const input = await buildInput({ messages: [longAudio, oversizedDoc] }, undefined, {
-    download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
-    fileSize: () => Promise.resolve(NATIVE_MEDIA_MAX_BYTES + 1024),
-    transcribe: (path) => {
-      calls.push(path);
-      return Promise.resolve(`transcript for ${path}`);
+  const oversizedShort = {
+    ...message(604),
+    text: undefined,
+    audio: {
+      file_id: "audio-wav",
+      file_unique_id: "aw1",
+      duration: 90,
+      file_name: "clip.wav",
+      file_size: NATIVE_MEDIA_MAX_BYTES + 2048,
     },
-  });
+  } as unknown as Message;
+  const input = await buildInput(
+    { messages: [longAudio, oversizedDoc, oversizedShort] },
+    undefined,
+    {
+      download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
+      fileSize: () => Promise.resolve(NATIVE_MEDIA_MAX_BYTES + 1024),
+      splitAudio: (path) => {
+        calls.push(path);
+        if (path.endsWith("clip.wav")) {
+          return Promise.resolve(["/shared/telegram-files/clip-part-01.ogg"]);
+        }
+        const stem = path.replace(/\.[^.]+$/, "");
+        return Promise.resolve([`${stem}-part-01.ogg`, `${stem}-part-02.ogg`]);
+      },
+    },
+  );
   expect(calls).toEqual([
     "/shared/telegram-files/meeting.mp3",
     "/shared/telegram-files/export.m4a",
+    "/shared/telegram-files/clip.wav",
   ]);
   expect(input.text).toContain(
-    "Audio transcript (Groq fallback for long audio, 12m 30s): transcript for /shared/telegram-files/meeting.mp3",
+    [
+      "Native audio attachment (12m 30s) split into 2 parts: call read_file on each part in order to listen directly before replying:",
+      "- Part 1: /shared/telegram-files/meeting-part-01.ogg",
+      "- Part 2: /shared/telegram-files/meeting-part-02.ogg",
+    ].join("\n"),
   );
   expect(input.text).toContain(
-    "Audio transcript (Groq fallback for long audio): transcript for /shared/telegram-files/export.m4a",
+    [
+      "Native audio attachment split into 2 parts: call read_file on each part in order to listen directly before replying:",
+      "- Part 1: /shared/telegram-files/export-part-01.ogg",
+      "- Part 2: /shared/telegram-files/export-part-02.ogg",
+    ].join("\n"),
+  );
+  expect(input.text).toContain(
+    "Native audio attachment (1m 30s): call read_file on /shared/telegram-files/clip-part-01.ogg to listen directly before replying.",
   );
 });
 
+test("degrades gracefully to windowed read_file when audio splitting fails and propagates aborts", async () => {
+  const longAudio = {
+    ...message(607),
+    text: undefined,
+    audio: {
+      file_id: "audio-fail",
+      file_unique_id: "af1",
+      duration: 750,
+      file_name: "meeting.mp3",
+      file_size: 5_000_000,
+    },
+  } as unknown as Message;
+  const fallback = await buildInput({ messages: [longAudio] }, undefined, {
+    download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
+    splitAudio: () => Promise.reject(new Error("ffmpeg unavailable")),
+  });
+  expect(fallback.text).toContain(
+    "Long native audio attachment (12m 30s): call read_file on /shared/telegram-files/meeting.mp3 in 10-minute AudioOptions windows (StartTime/EndTime) to listen directly before replying.",
+  );
+
+  const emptyPartsDoc = {
+    ...message(609),
+    text: undefined,
+    document: {
+      file_id: "audio-empty",
+      file_unique_id: "ae1",
+      file_name: "export.m4a",
+      mime_type: "audio/mp4",
+    },
+  } as unknown as Message;
+  const emptyFallback = await buildInput({ messages: [emptyPartsDoc] }, undefined, {
+    download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
+    fileSize: () => Promise.resolve(NATIVE_MEDIA_MAX_BYTES + 1024),
+    splitAudio: () => Promise.resolve([]),
+  });
+  expect(emptyFallback.text).toContain(
+    "Long native audio attachment: call read_file on /shared/telegram-files/export.m4a in 10-minute AudioOptions windows (StartTime/EndTime) to listen directly before replying.",
+  );
+
+  const controller = new AbortController();
+  await expect(
+    buildInput({ messages: [longAudio] }, controller.signal, {
+      download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
+      splitAudio: () => {
+        controller.abort(new Error("stopped"));
+        return Promise.reject(new Error("ffmpeg killed"));
+      },
+    }),
+  ).rejects.toThrow("stopped");
+});
+
+test("splitAudioFile splits a real audio fixture into ordered OGG Opus parts via ffmpeg", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rachel-audio-split-"));
+  try {
+    const wavPath = join(dir, "meeting.wav");
+    const gen = Bun.spawn(
+      [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2.5",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        wavPath,
+      ],
+      { stdout: "ignore", stderr: "pipe" },
+    );
+    expect(await gen.exited).toBe(0);
+
+    const parts = await splitAudioFile(wavPath, { segmentSeconds: 1 });
+    expect(parts).toEqual([
+      join(dir, "meeting-part-01.ogg"),
+      join(dir, "meeting-part-02.ogg"),
+      join(dir, "meeting-part-03.ogg"),
+    ]);
+    for (const part of parts) {
+      const file = Bun.file(part);
+      expect(await file.exists()).toBe(true);
+      expect(file.size).toBeGreaterThan(100);
+      const header = new TextDecoder().decode(new Uint8Array(await file.slice(0, 4).arrayBuffer()));
+      expect(header).toBe("OggS");
+    }
+
+    const longAudio = {
+      ...message(608),
+      text: undefined,
+      audio: {
+        file_id: "audio-real",
+        file_unique_id: "ar1",
+        duration: 750,
+        file_name: "meeting.wav",
+        file_size: 80_000,
+      },
+    } as unknown as Message;
+    const input = await buildInput({ messages: [longAudio] }, undefined, {
+      download: () => Promise.resolve(wavPath),
+      splitAudio: (path, signal) => splitAudioFile(path, { segmentSeconds: 1, signal }),
+    });
+    expect(input.text).toContain("Native audio attachment (12m 30s) split into 3 parts:");
+    expect(input.text).toContain(`- Part 1: ${join(dir, "meeting-part-01.ogg")}`);
+    expect(input.text).toContain(`- Part 3: ${join(dir, "meeting-part-03.ogg")}`);
+
+    await expect(
+      splitAudioFile(wavPath, { ffmpegPath: "/nonexistent/ffmpeg-missing" }),
+    ).rejects.toThrow();
+    await expect(
+      splitAudioFile(wavPath, { signal: AbortSignal.abort(new Error("cancelled")) }),
+    ).rejects.toThrow("cancelled");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("routes short videos natively via read_file and flags oversized videos", async () => {
-  let transcribed = 0;
+  let splitCalls = 0;
   const shortVideo = {
     ...message(605),
     text: undefined,
@@ -270,12 +425,12 @@ test("routes short videos natively via read_file and flags oversized videos", as
   } as unknown as Message;
   const input = await buildInput({ messages: [shortVideo, longVideo] }, undefined, {
     download: (_id, name) => Promise.resolve(`/shared/telegram-files/${name}`),
-    transcribe: () => {
-      transcribed += 1;
-      return Promise.resolve("unused");
+    splitAudio: () => {
+      splitCalls += 1;
+      return Promise.resolve([]);
     },
   });
-  expect(transcribed).toBe(0);
+  expect(splitCalls).toBe(0);
   expect(input.text).toContain(
     "Native video attachment (18s): call read_file on /shared/telegram-files/video-note.mp4",
   );

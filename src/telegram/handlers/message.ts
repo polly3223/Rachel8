@@ -3,11 +3,13 @@ import type { Message } from "grammy/types";
 import { steerConversation } from "../../ai/index.ts";
 import { getStore } from "../../ai/session-store.ts";
 import type { Input } from "../../ai/turn.ts";
+import { errorMessage } from "../../lib/errors.ts";
+import { logger } from "../../lib/logger.ts";
 import { redactRecord } from "../../lib/memory.ts";
 import type { BotContext } from "../bot.ts";
 import { telegram } from "../delivery.ts";
+import { splitAudioFile } from "./audio-split.ts";
 import { downloadTelegramFile } from "./file.ts";
-import { transcribeAudio } from "./transcribe.ts";
 
 export const NATIVE_AUDIO_MAX_SECONDS = 600;
 export const NATIVE_VIDEO_MAX_SECONDS = 300;
@@ -41,7 +43,7 @@ function formatDuration(seconds?: number): string {
 
 export interface BuildInputDeps {
   download?: (fileId: string, name: string, signal?: AbortSignal) => Promise<string>;
-  transcribe?: (filePath: string, signal?: AbortSignal) => Promise<string>;
+  splitAudio?: (filePath: string, signal?: AbortSignal) => Promise<string[]>;
   fileSize?: (filePath: string) => Promise<number | undefined>;
 }
 
@@ -169,11 +171,15 @@ function extractMessageMedia(message: Message): ExtractedMedia | null {
   return extractStickerMedia(message);
 }
 
+function formatLongAudioFallback(path: string, dur: string): string {
+  return `Long native audio attachment${dur ? ` (${dur})` : ""}: call read_file on ${path} in 10-minute AudioOptions windows (StartTime/EndTime) to listen directly before replying.`;
+}
+
 async function describeAudioAttachment(params: {
   path: string;
   duration?: number;
   size?: number;
-  transcribe: (filePath: string, signal?: AbortSignal) => Promise<string>;
+  splitAudio: (filePath: string, signal?: AbortSignal) => Promise<string[]>;
   signal?: AbortSignal;
 }): Promise<string> {
   const dur = formatDuration(params.duration);
@@ -181,11 +187,21 @@ async function describeAudioAttachment(params: {
     return `Native audio attachment${dur ? ` (${dur})` : ""}: call read_file on ${params.path} to listen directly before replying.`;
   }
   try {
-    const transcript = await params.transcribe(params.path, params.signal);
-    return `Audio transcript (Groq fallback for long audio${dur ? `, ${dur}` : ""}): ${transcript}`;
-  } catch {
+    const parts = await params.splitAudio(params.path, params.signal);
+    const [firstPart] = parts;
+    if (!firstPart) return formatLongAudioFallback(params.path, dur);
+    if (parts.length === 1) {
+      return `Native audio attachment${dur ? ` (${dur})` : ""}: call read_file on ${firstPart} to listen directly before replying.`;
+    }
+    const list = parts.map((part, index) => `- Part ${index + 1}: ${part}`).join("\n");
+    return `Native audio attachment${dur ? ` (${dur})` : ""} split into ${parts.length} parts: call read_file on each part in order to listen directly before replying:\n${list}`;
+  } catch (error) {
     params.signal?.throwIfAborted();
-    return "Automatic transcription failed; the original audio is saved above.";
+    logger.warn("Failed to split long audio attachment; falling back to windowed read_file", {
+      path: params.path,
+      error: errorMessage(error),
+    });
+    return formatLongAudioFallback(params.path, dur);
   }
 }
 
@@ -203,11 +219,11 @@ async function appendMediaAttachment(params: {
   texts: string[];
   images: string[];
   download: NonNullable<BuildInputDeps["download"]>;
-  transcribe: NonNullable<BuildInputDeps["transcribe"]>;
+  splitAudio: NonNullable<BuildInputDeps["splitAudio"]>;
   fileSize: NonNullable<BuildInputDeps["fileSize"]>;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { extracted, visited, texts, images, download, transcribe, fileSize, signal } = params;
+  const { extracted, visited, texts, images, download, splitAudio, fileSize, signal } = params;
   if (extracted.stickerNote) texts.push(extracted.stickerNote);
   if (visited.has(extracted.media.file_id)) return;
   visited.add(extracted.media.file_id);
@@ -222,7 +238,7 @@ async function appendMediaAttachment(params: {
         path,
         duration: extracted.media.duration,
         size,
-        transcribe,
+        splitAudio,
         signal,
       }),
     );
@@ -240,7 +256,9 @@ export async function buildInput(
     deps.download ??
     ((fileId: string, name: string, abort?: AbortSignal) =>
       downloadTelegramFile({ api: telegram }, fileId, name, abort));
-  const transcribe = deps.transcribe ?? transcribeAudio;
+  const splitAudio =
+    deps.splitAudio ??
+    ((filePath: string, abort?: AbortSignal) => splitAudioFile(filePath, { signal: abort }));
   const fileSize =
     deps.fileSize ??
     (async (filePath: string) => {
@@ -265,7 +283,7 @@ export async function buildInput(
         texts,
         images,
         download,
-        transcribe,
+        splitAudio,
         fileSize,
         signal,
       });
