@@ -399,16 +399,16 @@ function selectActiveQuotaGroup(
 export function createStatusController(options: StatusControllerOptions): StatusController {
   const statusLoading = byId<HTMLDivElement>("status-loading");
   const statusContent = byId<HTMLDivElement>("status-content");
-  const engineCardSurface = byId<HTMLElement>("engine-card").querySelector<HTMLElement>(".card");
   const engineProvider = byId<HTMLSpanElement>("engine-provider");
   const engineGrid = byId<HTMLDivElement>("engine-grid");
   const engineQuota = byId<HTMLDivElement>("engine-quota");
   const engineQuotaList = byId<HTMLDivElement>("engine-quota-list");
   const engineQuotaEmpty = byId<HTMLParagraphElement>("engine-quota-empty");
-  const voiceCardSurface = byId<HTMLElement>("voice-card").querySelector<HTMLElement>(".card");
   const voiceGrid = byId<HTMLDivElement>("voice-grid");
+  const voiceQuota = byId<HTMLDivElement>("voice-quota");
   const voiceQuotaList = byId<HTMLDivElement>("voice-quota-list");
   const voiceQuotaEmpty = byId<HTMLParagraphElement>("voice-quota-empty");
+  const voiceRepliesRow = byId<HTMLDivElement>("voice-replies-row");
   const voiceRepliesSwitch = byId<HTMLButtonElement>("voice-replies-switch");
   const voiceRepliesError = byId<HTMLParagraphElement>("voice-replies-error");
   const runningCount = byId<HTMLSpanElement>("running-count");
@@ -514,7 +514,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     applyVoiceRepliesChecked(voiceReplies);
     if (changed) setVoiceRepliesError(null);
     if (isLiveUpdate && changed && currentUi !== voiceReplies) {
-      if (voiceCardSurface) triggerFlash(voiceCardSurface);
+      triggerFlash(voiceRepliesRow);
       return true;
     }
     return false;
@@ -550,7 +550,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     }
 
     if (isLiveUpdate && hadPrev) {
-      if (engineCardSurface) triggerFlash(engineCardSurface);
+      triggerFlash(engineQuota);
       return true;
     }
     return false;
@@ -595,7 +595,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     }
 
     if (isLiveUpdate && hadPrev) {
-      if (voiceCardSurface) triggerFlash(voiceCardSurface);
+      triggerFlash(voiceQuota);
       return true;
     }
     return cellsChanged;
