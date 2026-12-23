@@ -30,6 +30,8 @@ const HTML_CSP = [
   "form-action 'none'",
 ].join("; ");
 
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
 const SSE_HEADERS = {
   ...SECURITY_HEADERS,
   "Content-Type": "text/event-stream; charset=utf-8",
@@ -64,10 +66,16 @@ export interface MiniAppServerHandle {
   close(): Promise<void>;
 }
 
+interface StaticFileAsset {
+  body: string | Uint8Array;
+  contentType: string;
+}
+
 interface StaticBundle {
   html: string;
   css: string;
   js: string;
+  assets: Map<string, StaticFileAsset>;
 }
 
 function resolveWebDir(): string {
@@ -78,22 +86,37 @@ function resolveWebDir(): string {
 
 async function buildStaticAssets(): Promise<StaticBundle> {
   const webDir = resolveWebDir();
-  const [html, css, compiled] = await Promise.all([
-    readFile(join(webDir, "index.html"), "utf8"),
-    readFile(join(webDir, "styles.css"), "utf8"),
-    Bun.build({
-      entrypoints: [join(webDir, "app.ts")],
-      target: "browser",
-      minify: true,
-    }),
-  ]);
+  const assetsDir = join(webDir, "assets");
+  const [html, css, compiled, geistWoff2, geistMonoWoff2, logoSvg, faviconSvg, appleTouchIcon] =
+    await Promise.all([
+      readFile(join(webDir, "index.html"), "utf8"),
+      readFile(join(webDir, "styles.css"), "utf8"),
+      Bun.build({
+        entrypoints: [join(webDir, "app.ts")],
+        target: "browser",
+        minify: true,
+      }),
+      readFile(join(assetsDir, "geist-latin.woff2")),
+      readFile(join(assetsDir, "geist-mono-latin.woff2")),
+      readFile(join(assetsDir, "logo.svg"), "utf8"),
+      readFile(join(assetsDir, "favicon.svg"), "utf8"),
+      readFile(join(assetsDir, "apple-touch-icon.png")),
+    ]);
 
   if (!(compiled.success && compiled.outputs[0])) {
     const details = compiled.logs.map((entry) => entry.message).join("; ");
     throw new Error(`Mini App client build failed: ${details || "no bundle output"}`);
   }
 
-  return { html, css, js: await compiled.outputs[0].text() };
+  const assets = new Map<string, StaticFileAsset>([
+    ["/fonts/geist-latin.woff2", { body: geistWoff2, contentType: "font/woff2" }],
+    ["/fonts/geist-mono-latin.woff2", { body: geistMonoWoff2, contentType: "font/woff2" }],
+    ["/logo.svg", { body: logoSvg, contentType: "image/svg+xml; charset=utf-8" }],
+    ["/favicon.svg", { body: faviconSvg, contentType: "image/svg+xml; charset=utf-8" }],
+    ["/apple-touch-icon.png", { body: appleTouchIcon, contentType: "image/png" }],
+  ]);
+
+  return { html, css, js: await compiled.outputs[0].text(), assets };
 }
 
 function formatSseEvent(eventName: string, payload: HubSnapshot): Uint8Array {
@@ -314,6 +337,16 @@ export async function createMiniAppServer(
           ...SECURITY_HEADERS,
           "Content-Type": "application/javascript; charset=utf-8",
           "Cache-Control": "no-store",
+        },
+      });
+    }
+    const staticFile = assets.assets.get(pathname);
+    if (staticFile) {
+      return new Response(staticFile.body, {
+        headers: {
+          ...SECURITY_HEADERS,
+          "Content-Type": staticFile.contentType,
+          "Cache-Control": IMMUTABLE_CACHE_CONTROL,
         },
       });
     }

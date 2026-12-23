@@ -184,7 +184,7 @@ function renderSnapshot(snapshot: HubSnapshot): void {
   const syncedClock = formatClock(snapshot.generatedAt);
   if (syncedClock) parts.push(`Updated ${syncedClock}`);
   if (snapshot.todos.lastUpdated) parts.push(`To-Do ${snapshot.todos.lastUpdated}`);
-  footerMeta.textContent = parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
+  footerMeta.textContent = parts.join(" · ");
 }
 
 let streamAbort: AbortController | null = null;

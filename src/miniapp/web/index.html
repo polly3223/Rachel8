@@ -8,6 +8,16 @@
     />
     <meta name="color-scheme" content="light dark" />
     <title>Rachel Hub</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link
+      rel="preload"
+      href="/fonts/geist-mono-latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -15,31 +25,43 @@
     <h1 class="sr-only">Rachel Hub</h1>
 
     <header class="topbar">
-      <div
-        class="tablist"
-        role="tablist"
-        focusgroup="tablist nomemory"
-        aria-label="Rachel Hub sections"
-      >
-        <button
-          type="button"
-          role="tab"
-          id="tab-todos"
-          aria-selected="true"
-          focusgroupstart
-          tabindex="0"
+      <div class="topbar-inner">
+        <div class="brand-lockup">
+          <img src="/logo.svg" alt="" width="22" height="22" class="brand-mark" decoding="async" />
+          <span class="brand-name">Rachel</span>
+        </div>
+
+        <div
+          class="tablist"
+          role="tablist"
+          focusgroup="tablist nomemory"
+          aria-label="Rachel Hub sections"
         >
-          <span>To-Do</span>
-          <span id="todos-tab-count" class="tab-count" hidden>0</span>
-        </button>
-        <button type="button" role="tab" id="tab-canvas" aria-selected="false" tabindex="-1">
-          <span>Canvas</span>
-          <span id="canvas-tab-dot" class="tab-dot" hidden aria-hidden="true"></span>
-        </button>
-        <button type="button" role="tab" id="tab-status" aria-selected="false" tabindex="-1">
-          <span>Status</span>
-          <span id="status-tab-count" class="tab-count accent" hidden>0</span>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-todos"
+            aria-selected="true"
+            focusgroupstart
+            tabindex="0"
+          >
+            <span class="tab-label">To-Do</span>
+            <span id="todos-tab-count" class="tab-count" hidden>0</span>
+          </button>
+          <button type="button" role="tab" id="tab-canvas" aria-selected="false" tabindex="-1">
+            <span class="tab-label">Canvas</span>
+            <span id="canvas-tab-dot" class="tab-dot" hidden aria-hidden="true"></span>
+          </button>
+          <button type="button" role="tab" id="tab-status" aria-selected="false" tabindex="-1">
+            <span class="tab-label">Status</span>
+            <span id="status-tab-count" class="tab-count accent" hidden>0</span>
+          </button>
+        </div>
+
+        <span id="live-pill" class="live-inline connecting" role="status" aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="live-label">Connecting...</span>
+        </span>
       </div>
     </header>
 
@@ -69,20 +91,14 @@
             <section id="canvas-empty" class="card canvas-empty-card" hidden>
               <div class="canvas-empty-inner">
                 <div class="canvas-empty-icon" aria-hidden="true">
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="22"
-                    height="22"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.75"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="3" y="4" width="18" height="14" rx="2.5"></rect>
-                    <path d="M8 21h8M12 18v3"></path>
-                  </svg>
+                  <img
+                    src="/logo.svg"
+                    alt=""
+                    width="28"
+                    height="28"
+                    class="canvas-empty-logo"
+                    decoding="async"
+                  />
                 </div>
                 <h2 class="canvas-empty-title">No active canvas</h2>
                 <p class="canvas-empty-hint">
@@ -108,72 +124,84 @@
           <div class="panel-body">
             <div id="status-loading" class="empty-box">Loading status...</div>
             <div id="status-content" class="stack" hidden>
-              <section id="engine-card" class="card" aria-labelledby="engine-heading">
-                <div class="card-head">
-                  <h2 id="engine-heading">Engine</h2>
+              <section class="group-section" aria-labelledby="running-heading">
+                <div class="section-head">
+                  <h2 id="running-heading">Running Now</h2>
+                  <span id="running-count" class="section-count">0</span>
                 </div>
-                <div id="engine-grid" class="meta-grid twin-grid"></div>
-                <div id="engine-quota" class="quota-section" hidden>
-                  <div id="engine-quota-list" class="quota-list" hidden></div>
-                  <p id="engine-quota-empty" class="empty-row quota-empty" hidden></p>
+                <div class="card">
+                  <ul id="running-list" class="item-list"></ul>
                 </div>
               </section>
 
-              <section id="voice-card" class="card" aria-labelledby="voice-heading">
-                <div class="card-head">
+              <section id="engine-card" class="group-section" aria-labelledby="engine-heading">
+                <div class="section-head">
+                  <h2 id="engine-heading">Engine</h2>
+                  <span id="engine-provider" class="section-meta">Antigravity</span>
+                </div>
+                <div class="card">
+                  <div id="engine-grid" class="meta-grid twin-grid"></div>
+                  <div id="engine-quota" class="quota-section" hidden>
+                    <div id="engine-quota-title" class="quota-group-title" hidden></div>
+                    <div id="engine-quota-list" class="quota-list" hidden></div>
+                    <p id="engine-quota-empty" class="empty-row quota-empty" hidden></p>
+                  </div>
+                </div>
+              </section>
+
+              <section id="voice-card" class="group-section" aria-labelledby="voice-heading">
+                <div class="section-head">
                   <h2 id="voice-heading">Voice</h2>
                 </div>
-                <div id="voice-grid" class="meta-grid twin-grid"></div>
-                <div id="voice-quota" class="quota-section">
-                  <div id="voice-quota-list" class="quota-list" hidden></div>
-                  <p id="voice-quota-empty" class="empty-row quota-empty" hidden></p>
-                </div>
-                <div id="voice-replies-row" class="setting-row">
-                  <div class="setting-copy">
-                    <span id="voice-replies-label" class="setting-label">Voice replies</span>
-                    <span id="voice-replies-hint" class="setting-sub">
-                      Reply with voice notes by default
-                    </span>
-                    <p id="voice-replies-error" class="setting-error" role="alert" hidden></p>
+                <div class="card">
+                  <div id="voice-grid" class="meta-grid twin-grid"></div>
+                  <div id="voice-quota" class="quota-section">
+                    <div id="voice-quota-list" class="quota-list" hidden></div>
+                    <p id="voice-quota-empty" class="empty-row quota-empty" hidden></p>
                   </div>
-                  <button
-                    type="button"
-                    id="voice-replies-switch"
-                    class="switch-btn"
-                    role="switch"
-                    aria-checked="false"
-                    aria-labelledby="voice-replies-label"
-                    aria-describedby="voice-replies-hint"
-                  >
-                    <span class="switch-track" aria-hidden="true">
-                      <span class="switch-thumb"></span>
-                    </span>
-                  </button>
+                  <div id="voice-replies-row" class="setting-row">
+                    <div class="setting-copy">
+                      <span id="voice-replies-label" class="setting-label">Voice replies</span>
+                      <span id="voice-replies-hint" class="setting-sub">
+                        Reply with voice notes by default
+                      </span>
+                      <p id="voice-replies-error" class="setting-error" role="alert" hidden></p>
+                    </div>
+                    <button
+                      type="button"
+                      id="voice-replies-switch"
+                      class="switch-btn"
+                      role="switch"
+                      aria-checked="false"
+                      aria-labelledby="voice-replies-label"
+                      aria-describedby="voice-replies-hint"
+                    >
+                      <span class="switch-track" aria-hidden="true">
+                        <span class="switch-thumb"></span>
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </section>
 
-              <section class="card" aria-labelledby="running-heading">
-                <div class="card-head">
-                  <h2 id="running-heading">Running Now</h2>
-                  <span id="running-count" class="card-count">0</span>
-                </div>
-                <ul id="running-list" class="item-list"></ul>
-              </section>
-
-              <section class="card" aria-labelledby="tasks-heading">
-                <div class="card-head">
+              <section class="group-section" aria-labelledby="tasks-heading">
+                <div class="section-head">
                   <h2 id="tasks-heading">Scheduled Tasks</h2>
-                  <span id="tasks-count" class="card-count">0</span>
+                  <span id="tasks-count" class="section-count">0</span>
                 </div>
-                <ul id="tasks-list" class="item-list"></ul>
+                <div class="card">
+                  <ul id="tasks-list" class="item-list"></ul>
+                </div>
               </section>
 
-              <section class="card" aria-labelledby="connectors-heading">
-                <div class="card-head">
+              <section class="group-section" aria-labelledby="connectors-heading">
+                <div class="section-head">
                   <h2 id="connectors-heading">MCP Connectors</h2>
-                  <span id="connectors-count" class="card-count">0</span>
+                  <span id="connectors-count" class="section-count">0</span>
                 </div>
-                <ul id="connectors-list" class="item-list"></ul>
+                <div class="card">
+                  <ul id="connectors-list" class="item-list"></ul>
+                </div>
               </section>
 
               <section id="recent-accordion" class="card disclosure-card" hidden>
@@ -196,11 +224,7 @@
     </main>
 
     <footer class="footer">
-      <span id="live-pill" class="live-inline connecting" role="status" aria-live="polite">
-        <span class="live-dot" aria-hidden="true"></span>
-        <span id="live-label">Connecting...</span>
-      </span>
-      <span id="footer-meta"></span>
+      <span id="footer-meta" class="footer-meta"></span>
     </footer>
 
     <script type="module" src="/app.js"></script>

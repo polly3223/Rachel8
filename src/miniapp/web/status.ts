@@ -15,7 +15,12 @@ import {
   el,
   formatClock,
   formatCompactLeft,
+  formatConnectorName,
   formatDateTime,
+  formatDueTime,
+  formatEffortLabel,
+  formatProviderName,
+  formatQuotaGroupName,
   formatQuotaReset,
   syncCountLabel,
   triggerFlash,
@@ -37,6 +42,7 @@ export interface StatusController {
 
 type PillTone = "neutral" | "accent" | "ok" | "warn" | "err";
 type QuotaTone = "ok" | "warn" | "err";
+type DotTone = "muted" | "accent" | "ok" | "warn" | "err";
 
 interface StatusBadge {
   label: string;
@@ -47,6 +53,7 @@ interface MetaCellSpec {
   key: string;
   label: string;
   value: string;
+  mono?: boolean;
 }
 
 interface QuotaRowSpec {
@@ -65,6 +72,14 @@ const PILL_TONE_CLASS: Record<PillTone, string> = {
   ok: "pill ok",
   warn: "pill warn",
   err: "pill err",
+};
+
+const DOT_TONE_CLASS: Record<DotTone, string> = {
+  muted: "status-dot muted",
+  accent: "status-dot accent",
+  ok: "status-dot ok",
+  warn: "status-dot warn",
+  err: "status-dot err",
 };
 
 const QUOTA_PCT_CLASS: Record<QuotaTone, string> = {
@@ -119,43 +134,24 @@ function stateBadge(state: string): StatusBadge {
   }
 }
 
-function connectorBadge(state: ConnectorSummary["state"]): StatusBadge {
+function pillToneToDotTone(tone: PillTone): DotTone {
+  return tone === "neutral" ? "muted" : tone;
+}
+
+function connectorStateMeta(state: ConnectorSummary["state"]): { label: string; dot: DotTone } {
   switch (state) {
     case "connected":
-      return { label: "Connected", tone: "ok" };
+      return { label: "Connected", dot: "ok" };
     case "pending":
-      return { label: "Pending", tone: "warn" };
+      return { label: "Pending", dot: "warn" };
     case "disabled":
-      return { label: "Disabled", tone: "neutral" };
+      return { label: "Disabled", dot: "muted" };
     case "setup":
-      return { label: "Setup", tone: "neutral" };
+      return { label: "Setup", dot: "muted" };
   }
 }
 
-function createStatusRow(title: string, subtitle: string, badge: StatusBadge): HTMLLIElement {
-  const li = el("li", "status-row");
-  const main = el("div", "row-main");
-  main.appendChild(el("div", "row-title", title));
-  if (subtitle) main.appendChild(el("div", "row-sub", subtitle));
-
-  const pill = el("span", PILL_TONE_CLASS[badge.tone], badge.label);
-  li.append(main, pill);
-  return li;
-}
-
-function formatRunTiming(item: RunningItem): string {
-  if (item.startedAt) return `started ${formatClock(item.startedAt)}`;
-  if (item.createdAt) return `created ${formatClock(item.createdAt)}`;
-  return "";
-}
-
 function formatRunningSubtitle(item: RunningItem): string {
-  const timing = formatRunTiming(item);
-  const activityText = item.activity
-    ? timing
-      ? `${item.activity} (${timing})`
-      : item.activity
-    : timing;
   const parts: string[] = [];
   if (item.kind === "worker") {
     parts.push("Worker");
@@ -165,16 +161,37 @@ function formatRunningSubtitle(item: RunningItem): string {
   } else if (item.kind === "task" && !item.label.startsWith("Task #")) {
     parts.push("Task");
   }
-  if (activityText) parts.push(activityText);
+  if (item.activity) parts.push(item.activity);
   return parts.join(" · ");
 }
 
 function renderRunningItem(item: RunningItem): HTMLLIElement {
-  const badge: StatusBadge =
-    item.kind === "worker" && item.stopped && item.state !== "succeeded"
-      ? { label: "Stopped", tone: "neutral" }
-      : stateBadge(item.state);
-  return createStatusRow(item.label, formatRunningSubtitle(item), badge);
+  const isStopped = item.kind === "worker" && item.stopped && item.state !== "succeeded";
+  const badge: StatusBadge = isStopped
+    ? { label: "Stopped", tone: "neutral" }
+    : stateBadge(item.state);
+
+  const li = el("li", "status-row running-row");
+  const dotTone = pillToneToDotTone(badge.tone);
+  const dot = el("span", DOT_TONE_CLASS[dotTone]);
+  if (!isStopped && item.state === "running") dot.classList.add("pulse");
+  dot.setAttribute("aria-hidden", "true");
+
+  const main = el("div", "row-main");
+  main.appendChild(el("div", "row-title", item.label));
+  const subtitle = formatRunningSubtitle(item);
+  if (subtitle) main.appendChild(el("div", "row-sub", subtitle));
+
+  const aside = el("div", "row-aside");
+  const ts = item.startedAt ?? item.createdAt;
+  if (ts > 0) {
+    const clock = formatClock(ts);
+    if (clock) aside.appendChild(el("span", "row-clock", clock));
+  }
+  aside.appendChild(el("span", PILL_TONE_CLASS[badge.tone], badge.label));
+
+  li.append(dot, main, aside);
+  return li;
 }
 
 function buildSucceededRecentKeys(recentRuns: RunSummary[]): Set<string> {
@@ -221,16 +238,34 @@ async function persistVoiceReplies(initData: string, enabled: boolean): Promise<
 }
 
 function renderTaskItem(task: TaskSummary): HTMLLIElement {
-  const schedule = task.cron ? `${task.cron} (${task.timezone})` : "One-off";
-  const next = formatDateTime(task.nextRun, task.timezone);
-  return createStatusRow(task.name, `Next: ${next} · ${schedule}`, {
-    label: task.type,
-    tone: "accent",
-  });
+  const li = el("li", "status-row task-row");
+  const fullNext = formatDateTime(task.nextRun, task.timezone);
+  const scheduleDetail = task.cron ? `${task.type} · ${task.cron}` : `${task.type} · One-off`;
+  li.title = task.cron ? `${fullNext} · ${task.cron} (${task.timezone})` : fullNext;
+
+  const main = el("div", "row-main");
+  main.appendChild(el("div", "row-title", task.name));
+  main.appendChild(el("div", "row-sub mono-sub", scheduleDetail));
+
+  const due = el("span", "task-due", formatDueTime(task.nextRun, task.timezone));
+  li.append(main, due);
+  return li;
 }
 
 function renderConnectorItem(connector: ConnectorSummary): HTMLLIElement {
-  return createStatusRow(connector.name, connector.detail, connectorBadge(connector.state));
+  const li = el("li", "status-row connector-row");
+  const main = el("div", "row-main");
+  main.appendChild(el("div", "row-title", formatConnectorName(connector.name)));
+  if (connector.detail) main.appendChild(el("div", "row-sub", connector.detail));
+
+  const stateMeta = connectorStateMeta(connector.state);
+  const stateWrap = el("span", "conn-state");
+  const dot = el("span", DOT_TONE_CLASS[stateMeta.dot]);
+  dot.setAttribute("aria-hidden", "true");
+  stateWrap.append(dot, el("span", "conn-label", stateMeta.label));
+
+  li.append(main, stateWrap);
+  return li;
 }
 
 function renderRecentRunItem(run: RunSummary): HTMLLIElement {
@@ -240,17 +275,26 @@ function renderRecentRunItem(run: RunSummary): HTMLLIElement {
     : run.kind === "telegram"
       ? "Chat"
       : "Task";
-  return el(
-    "li",
-    undefined,
-    `#${run.id} (${kindLabel}) · ${badge.label} · ${formatClock(run.createdAt)}`,
+
+  const li = el("li", "recent-row");
+  const dot = el("span", DOT_TONE_CLASS[pillToneToDotTone(badge.tone)]);
+  dot.setAttribute("aria-hidden", "true");
+
+  const main = el("span", "recent-main");
+  main.append(
+    el("span", "recent-id", `#${run.id}`),
+    el("span", "recent-meta", `${kindLabel} · ${badge.label}`),
   );
+
+  const time = el("span", "recent-time", formatClock(run.createdAt));
+  li.append(dot, main, time);
+  return li;
 }
 
 function createMetaCell(cell: MetaCellSpec): HTMLDivElement {
   const box = el("div", "meta-cell");
   box.dataset["cellKey"] = cell.key;
-  const val = el("span", "meta-value", cell.value);
+  const val = el("span", cell.mono ? "meta-value mono" : "meta-value", cell.value);
   val.title = cell.value;
   box.append(el("span", "meta-label", cell.label), val);
   return box;
@@ -269,14 +313,15 @@ function indexMetaCells(grid: HTMLDivElement): Map<string, HTMLDivElement> {
 function updateMetaCell(
   box: HTMLDivElement,
   prevVal: string | undefined,
-  nextVal: string,
+  cell: MetaCellSpec,
   isLiveUpdate: boolean,
 ): boolean {
-  if (prevVal === nextVal) return false;
+  if (prevVal === cell.value) return false;
   const val = box.querySelector<HTMLSpanElement>(".meta-value");
   if (val) {
-    val.textContent = nextVal;
-    val.title = nextVal;
+    val.className = cell.mono ? "meta-value mono" : "meta-value";
+    val.textContent = cell.value;
+    val.title = cell.value;
   }
   if (!(isLiveUpdate && prevVal !== undefined)) return false;
   triggerFlash(box);
@@ -295,7 +340,7 @@ function syncMetaGrid(
     const prevVal = lastValues.get(cell.key);
     const box = existingCells.get(cell.key);
     if (!box) grid.appendChild(createMetaCell(cell));
-    else if (updateMetaCell(box, prevVal, cell.value, isLiveUpdate)) changed = true;
+    else if (updateMetaCell(box, prevVal, cell, isLiveUpdate)) changed = true;
     lastValues.set(cell.key, cell.value);
   }
   return changed;
@@ -353,8 +398,10 @@ export function createStatusController(options: StatusControllerOptions): Status
   const statusLoading = byId<HTMLDivElement>("status-loading");
   const statusContent = byId<HTMLDivElement>("status-content");
   const engineCard = byId<HTMLElement>("engine-card");
+  const engineProvider = byId<HTMLSpanElement>("engine-provider");
   const engineGrid = byId<HTMLDivElement>("engine-grid");
   const engineQuota = byId<HTMLDivElement>("engine-quota");
+  const engineQuotaTitle = byId<HTMLDivElement>("engine-quota-title");
   const engineQuotaList = byId<HTMLDivElement>("engine-quota-list");
   const engineQuotaEmpty = byId<HTMLParagraphElement>("engine-quota-empty");
   const voiceCard = byId<HTMLElement>("voice-card");
@@ -465,18 +512,23 @@ export function createStatusController(options: StatusControllerOptions): Status
     lastAntigravityKey = key;
 
     if (!activeGroup || activeGroup.buckets.length === 0) {
+      engineQuotaTitle.hidden = true;
+      engineQuotaTitle.textContent = "";
       engineQuotaList.hidden = true;
       engineQuotaList.replaceChildren();
       engineQuotaEmpty.hidden = false;
-      engineQuotaEmpty.textContent = "Antigravity quota is temporarily unavailable";
+      engineQuotaEmpty.textContent = "Quota temporarily unavailable";
     } else {
       const ordered = [...activeGroup.buckets].sort(
         (a, b) => windowSortOrder(a.window) - windowSortOrder(b.window),
       );
+      const groupTitle = formatQuotaGroupName(activeGroup.name);
+      engineQuotaTitle.hidden = groupTitle.length === 0;
+      engineQuotaTitle.textContent = groupTitle;
       engineQuotaEmpty.hidden = true;
       engineQuotaList.hidden = false;
       engineQuotaList.replaceChildren(
-        ...ordered.map((bucket) => createAntigravityBucketRow(activeGroup.name, bucket)),
+        ...ordered.map((bucket) => createAntigravityBucketRow(groupTitle, bucket)),
       );
     }
 
@@ -497,9 +549,11 @@ export function createStatusController(options: StatusControllerOptions): Status
     const hadPrev = lastVoiceKey !== "";
     lastVoiceKey = voiceKey;
 
+    const providerLabel = formatProviderName(voice.provider);
+
     const cells: MetaCellSpec[] = [
-      { key: "provider", label: "Provider", value: voice.provider },
-      { key: "model", label: "Model", value: voice.model },
+      { key: "provider", label: "Provider", value: providerLabel },
+      { key: "model", label: "Model", value: voice.model, mono: true },
     ];
     const cellsChanged = syncMetaGrid(voiceGrid, cells, lastVoiceCells, isLiveUpdate);
 
@@ -513,7 +567,7 @@ export function createStatusController(options: StatusControllerOptions): Status
           label: formatCompactLeft(quota.remaining, quota.limit),
           resetText: formatQuotaReset(quota.nextResetAt),
           remainingPercent,
-          ariaLabel: `Voice ${voice.provider} remaining credits`,
+          ariaLabel: `Voice ${providerLabel} remaining credits`,
         }),
       );
     } else {
@@ -550,7 +604,7 @@ export function createStatusController(options: StatusControllerOptions): Status
             hash: `${item.label}|${item.state}|${item.activity}|${item.turns ?? ""}/${item.maxTurns ?? ""}|${item.startedAt ?? ""}|${item.stopped}`,
             data: item,
           })),
-          emptyText: "Nothing running right now",
+          emptyText: "Nothing is running",
           isLiveUpdate,
           createRow: renderRunningItem,
           exitClass: (key) => (succeededRecentKeys.has(key) ? "live-exit-done" : "live-exit"),
@@ -643,10 +697,14 @@ export function createStatusController(options: StatusControllerOptions): Status
 
     let anyChanged = false;
     const connectedCount = status.connectors.filter((item) => item.state === "connected").length;
-    const modelLabel = status.effort ? `${status.model} ${status.effort}` : status.model;
+    engineProvider.textContent = formatProviderName(status.provider);
     const cells: MetaCellSpec[] = [
-      { key: "provider", label: "Provider", value: status.provider },
-      { key: "model", label: "Model", value: modelLabel },
+      { key: "model", label: "Model", value: status.model, mono: true },
+      {
+        key: "effort",
+        label: "Reasoning effort",
+        value: formatEffortLabel(status.effort),
+      },
     ];
     if (syncMetaGrid(engineGrid, cells, lastEngineValues, isLiveUpdate)) anyChanged = true;
     if (renderEngineQuotaSection(status.model, status.antigravityQuota, isLiveUpdate)) {

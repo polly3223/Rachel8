@@ -50,20 +50,27 @@ function createTodoRow(item: string): HTMLLIElement {
 }
 
 function createDoneRow(item: string): HTMLLIElement {
-  const li = document.createElement("li");
-  li.appendChild(renderRichInline(item));
+  const li = el("li", "done-row");
+  const mark = el("span", "done-check", "✓");
+  mark.setAttribute("aria-hidden", "true");
+  const text = el("span", "done-text");
+  text.appendChild(renderRichInline(item));
+  li.append(mark, text);
   return li;
 }
 
 function createTodoSectionCard(title: string, count: number): HTMLElement {
-  const card = el("section", "card");
-  card.dataset["sectionKey"] = title;
+  const group = el("section", "group-section");
+  group.dataset["sectionKey"] = title;
 
-  const head = el("div", "card-head");
-  head.append(el("h2", undefined, title), el("span", "card-count", String(count)));
+  const head = el("div", "section-head");
+  head.append(el("h2", undefined, title), el("span", "section-count", String(count)));
 
-  card.append(head, el("ul", "item-list"));
-  return card;
+  const card = el("div", "card");
+  card.appendChild(el("ul", "item-list"));
+
+  group.append(head, card);
+  return group;
 }
 
 function buildTodoItemSpecs(sectionTitle: string, items: string[]): LiveItemSpec<string>[] {
@@ -105,7 +112,7 @@ function syncTodoSectionCard(
   if (existing) {
     const atPos = container.children[cardIdx] ?? null;
     if (atPos !== existing) container.insertBefore(existing, atPos);
-    const countEl = existing.querySelector<HTMLSpanElement>(".card-count");
+    const countEl = existing.querySelector<HTMLSpanElement>(".section-count");
     const nextCountText = String(section.items.length);
     if (countEl && countEl.textContent !== nextCountText) {
       countEl.textContent = nextCountText;

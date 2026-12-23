@@ -26,6 +26,10 @@ declare global {
 const DOUBLE_TAP_WINDOW_MS = 320;
 const INTERACTIVE_TAP_SELECTOR =
   "button, a, input, textarea, select, [role='tab'], .todo-text, #done-list, iframe";
+const THEME_CANVAS_HEX: Record<ThemeMode, string> = {
+  dark: "#08090c",
+  light: "#f4f6fa",
+};
 
 const darkMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -88,26 +92,31 @@ export function lockNativeViewportZoom(): void {
   );
 }
 
+function applyDocumentTheme(theme: ThemeMode): void {
+  document.documentElement.style.colorScheme = theme;
+  document.documentElement.dataset["theme"] = theme;
+}
+
 function applyTelegramChrome(tg: TelegramWebApp, onThemeChange: (theme: ThemeMode) => void): void {
-  if (tg.colorScheme === "light" || tg.colorScheme === "dark") {
-    document.documentElement.style.colorScheme = tg.colorScheme;
-  }
+  const theme = getCurrentTheme();
+  applyDocumentTheme(theme);
+  const chromeHex = THEME_CANVAS_HEX[theme];
   try {
-    tg.setBackgroundColor?.("secondary_bg_color");
+    tg.setBackgroundColor?.(chromeHex);
   } catch {
     /* Unsupported Telegram client version. */
   }
   try {
-    tg.setHeaderColor?.("secondary_bg_color");
+    tg.setHeaderColor?.(chromeHex);
   } catch {
     /* Unsupported Telegram client version. */
   }
   try {
-    tg.setBottomBarColor?.("secondary_bg_color");
+    tg.setBottomBarColor?.(chromeHex);
   } catch {
     /* Unsupported Telegram client version. */
   }
-  onThemeChange(getCurrentTheme());
+  onThemeChange(theme);
 }
 
 export function openExternalLink(rawUrl: string): void {
@@ -148,7 +157,7 @@ export function initTheme(onThemeChange: (theme: ThemeMode) => void): void {
 
   const syncMedia = () => {
     const theme: ThemeMode = darkMediaQuery.matches ? "dark" : "light";
-    document.documentElement.style.colorScheme = theme;
+    applyDocumentTheme(theme);
     onThemeChange(theme);
   };
   syncMedia();

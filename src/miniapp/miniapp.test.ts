@@ -564,15 +564,57 @@ describe("createMiniAppServer", () => {
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({ ok: true });
 
-    const [htmlRes, cssRes, jsRes] = await Promise.all([
-      fetch(`${base}/`),
-      fetch(`${base}/styles.css`),
-      fetch(`${base}/app.js`),
-    ]);
+    const [htmlRes, cssRes, jsRes, geistRes, geistMonoRes, logoRes, faviconRes, appleTouchIconRes] =
+      await Promise.all([
+        fetch(`${base}/`),
+        fetch(`${base}/styles.css`),
+        fetch(`${base}/app.js`),
+        fetch(`${base}/fonts/geist-latin.woff2`),
+        fetch(`${base}/fonts/geist-mono-latin.woff2`),
+        fetch(`${base}/logo.svg`),
+        fetch(`${base}/favicon.svg`),
+        fetch(`${base}/apple-touch-icon.png`),
+      ]);
     expect(htmlRes.status).toBe(200);
-    expect(htmlRes.headers.get("content-security-policy")).toContain("default-src 'self'");
+    const cspHeader = htmlRes.headers.get("content-security-policy") ?? "";
+    expect(cspHeader).toContain("default-src 'self'");
+    expect(cspHeader).toContain("font-src 'self' data:");
+    expect(cspHeader).toContain("img-src 'self' data:");
+
+    expect(geistRes.status).toBe(200);
+    expect(geistRes.headers.get("content-type")).toBe("font/woff2");
+    expect(geistRes.headers.get("cache-control")).toContain("immutable");
+    expect((await geistRes.arrayBuffer()).byteLength).toBeGreaterThan(10_000);
+
+    expect(geistMonoRes.status).toBe(200);
+    expect(geistMonoRes.headers.get("content-type")).toBe("font/woff2");
+    expect(geistMonoRes.headers.get("cache-control")).toContain("immutable");
+    expect((await geistMonoRes.arrayBuffer()).byteLength).toBeGreaterThan(10_000);
+
+    expect(logoRes.status).toBe(200);
+    expect(logoRes.headers.get("content-type")).toContain("image/svg+xml");
+    expect(logoRes.headers.get("cache-control")).toContain("immutable");
+    expect(await logoRes.text()).toContain("<svg");
+
+    expect(faviconRes.status).toBe(200);
+    expect(faviconRes.headers.get("content-type")).toContain("image/svg+xml");
+    expect(faviconRes.headers.get("cache-control")).toContain("immutable");
+    expect(await faviconRes.text()).toContain("<svg");
+
+    expect(appleTouchIconRes.status).toBe(200);
+    expect(appleTouchIconRes.headers.get("content-type")).toBe("image/png");
+    expect(appleTouchIconRes.headers.get("cache-control")).toContain("immutable");
+    const pngBytes = new Uint8Array(await appleTouchIconRes.arrayBuffer());
+    expect(pngBytes[0]).toBe(0x89);
+    expect(pngBytes[1]).toBe(0x50);
+
     const htmlText = await htmlRes.text();
     expect(htmlText).toContain('<html lang="en">');
+    expect(htmlText).toContain('href="/favicon.svg"');
+    expect(htmlText).toContain('href="/apple-touch-icon.png"');
+    expect(htmlText).toContain('src="/logo.svg"');
+    expect(htmlText).toContain('href="/fonts/geist-latin.woff2"');
+    expect(htmlText).toContain('href="/fonts/geist-mono-latin.woff2"');
     expect(htmlText).toContain("user-scalable=no");
     expect(htmlText).toContain("maximum-scale=1");
     expect(htmlText).toContain("engine-card");
