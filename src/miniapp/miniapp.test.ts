@@ -4,7 +4,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
+import {
+  type AntigravityQuotaSnapshot,
+  getCachedAntigravityQuota,
+  invalidateAntigravityQuotaCache,
+} from "../ai/antigravity-quota.ts";
 import { saveFlusoCredentials, upsertConnector } from "../lib/mcp-store.ts";
 import {
   getReasoningEffort,
@@ -14,6 +18,7 @@ import {
 } from "../lib/reasoning-effort.ts";
 import { WorkStore } from "../lib/work-store.ts";
 import { manageWorker } from "../lib/workers.ts";
+import { getCachedElevenLabsQuota, invalidateElevenLabsQuotaCache } from "../telegram/voice.ts";
 import { verifyTelegramInitData } from "./auth.ts";
 import {
   extractCanvasTitle,
@@ -22,8 +27,17 @@ import {
   parseTodosMarkdown,
   readCanvas,
 } from "./data.ts";
-import { createMiniAppServer, type MiniAppServerHandle } from "./server.ts";
+import { createMiniAppServer, matchesIfNoneMatch, type MiniAppServerHandle } from "./server.ts";
 import type { CanvasPayload, HubSnapshot } from "./types.ts";
+import {
+  CANVAS_CACHE_KEY,
+  readCachedCanvas,
+  readCachedSnapshot,
+  SNAPSHOT_CACHE_KEY,
+  type StorageLike,
+  writeCachedCanvas,
+  writeCachedSnapshot,
+} from "./web/cache.ts";
 
 const TEST_BOT_TOKEN = "123456789:AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQrr";
 const OWNER_ID = 424242;
@@ -92,6 +106,11 @@ function signInitData(
 const cleanupPaths: string[] = [];
 const handles: MiniAppServerHandle[] = [];
 const stores: WorkStore[] = [];
+
+function createGate() {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  return { promise, open: () => resolve(undefined) };
+}
 
 afterEach(async () => {
   while (handles.length) await handles.pop()?.close();
@@ -610,6 +629,9 @@ describe("createMiniAppServer", () => {
 
     const htmlText = await htmlRes.text();
     expect(htmlText).toContain('<html lang="en">');
+    expect(htmlText).toContain(
+      '<script defer src="https://telegram.org/js/telegram-web-app.js"></script>',
+    );
     expect(htmlText).toContain('href="/favicon.svg"');
     expect(htmlText).toContain('href="/apple-touch-icon.png"');
     expect(htmlText).toContain('src="/logo.svg"');
@@ -665,6 +687,8 @@ describe("createMiniAppServer", () => {
     expect(jsText).toContain("disableVerticalSwipes");
     expect(jsText).toContain("openLink");
     expect(jsText).toContain("rachel-hub:seen-canvas-rev");
+    expect(jsText).toContain(SNAPSHOT_CACHE_KEY);
+    expect(jsText).toContain(CANVAS_CACHE_KEY);
 
     expect((await fetch(`${base}/api/hub`)).status).toBe(401);
     expect((await fetch(`${base}/api/canvas`)).status).toBe(401);
@@ -928,6 +952,584 @@ describe("createMiniAppServer", () => {
     expect(initialB.status.tasks).toHaveLength(0);
 
     await Promise.all([clientA.close(), clientB.close()]);
+  });
+
+  test("serves content-hashed immutable CSS/JS, deferred Telegram script, and ETag/304 conditional responses", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-cache-headers-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    const server = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      model: "gemini-4-neon",
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota: () => Promise.resolve(null),
+    });
+    handles.push(server);
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const [htmlRes, cssRes, jsRes] = await Promise.all([
+      fetch(`${base}/`),
+      fetch(`${base}/styles.css`),
+      fetch(`${base}/app.js`),
+    ]);
+    const [htmlText, cssText, jsText] = await Promise.all([
+      htmlRes.text(),
+      cssRes.text(),
+      jsRes.text(),
+    ]);
+
+    expect(htmlText).toContain(
+      '<script defer src="https://telegram.org/js/telegram-web-app.js"></script>',
+    );
+    const hashedCssPath = /href="(\/styles\.[0-9a-f]{8}\.css)"/.exec(htmlText)?.[1] ?? "";
+    const hashedJsPath = /src="(\/app\.[0-9a-f]{8}\.js)"/.exec(htmlText)?.[1] ?? "";
+    expect(hashedCssPath).toMatch(/^\/styles\.[0-9a-f]{8}\.css$/);
+    expect(hashedJsPath).toMatch(/^\/app\.[0-9a-f]{8}\.js$/);
+    expect(htmlText).not.toContain('href="/styles.css"');
+    expect(htmlText).not.toContain('src="/app.js"');
+
+    const htmlEtag = htmlRes.headers.get("etag") ?? "";
+    expect(htmlEtag).toMatch(/^"[0-9a-f]{16}"$/);
+    expect(htmlRes.headers.get("cache-control")).toBe("no-cache");
+
+    const [html304Exact, html304Weak, html304List, html200Mismatch] = await Promise.all([
+      fetch(`${base}/`, { headers: { "If-None-Match": htmlEtag } }),
+      fetch(`${base}/`, { headers: { "If-None-Match": `W/${htmlEtag}` } }),
+      fetch(`${base}/`, { headers: { "If-None-Match": `"deadbeefdeadbeef", W/${htmlEtag}` } }),
+      fetch(`${base}/`, { headers: { "If-None-Match": '"0000000000000000"' } }),
+    ]);
+    expect(html304Exact.status).toBe(304);
+    expect(html304Exact.headers.get("etag")).toBe(htmlEtag);
+    expect(html304Exact.headers.get("cache-control")).toBe("no-cache");
+    expect(html304Exact.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(html304Exact.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(await html304Exact.text()).toBe("");
+    expect(html304Weak.status).toBe(304);
+    expect(html304List.status).toBe(304);
+    expect(html200Mismatch.status).toBe(200);
+    expect(await html200Mismatch.text()).toBe(htmlText);
+
+    const [hashedCssRes, hashedJsRes] = await Promise.all([
+      fetch(`${base}${hashedCssPath}`),
+      fetch(`${base}${hashedJsPath}`),
+    ]);
+    expect(hashedCssRes.status).toBe(200);
+    expect(hashedCssRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(hashedCssRes.headers.get("content-type")).toBe("text/css; charset=utf-8");
+    expect(await hashedCssRes.text()).toBe(cssText);
+
+    expect(hashedJsRes.status).toBe(200);
+    expect(hashedJsRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(hashedJsRes.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+    expect(await hashedJsRes.text()).toBe(jsText);
+
+    const cssEtag = cssRes.headers.get("etag") ?? "";
+    const jsEtag = jsRes.headers.get("etag") ?? "";
+    expect(cssEtag).toMatch(/^"[0-9a-f]{16}"$/);
+    expect(jsEtag).toMatch(/^"[0-9a-f]{16}"$/);
+    expect(cssRes.headers.get("cache-control")).toBe("no-cache");
+    expect(jsRes.headers.get("cache-control")).toBe("no-cache");
+
+    const [css304, js304, css200] = await Promise.all([
+      fetch(`${base}/styles.css`, { headers: { "If-None-Match": cssEtag } }),
+      fetch(`${base}/app.js`, { headers: { "If-None-Match": `W/${jsEtag}` } }),
+      fetch(`${base}/styles.css`, { headers: { "If-None-Match": '"1111111111111111"' } }),
+    ]);
+    expect(css304.status).toBe(304);
+    expect(js304.status).toBe(304);
+    expect(css200.status).toBe(200);
+  });
+
+  test("matchesIfNoneMatch handles strong, weak, comma-separated, wildcard, and mismatched ETags", () => {
+    const etag = '"0123456789abcdef"';
+    expect(matchesIfNoneMatch(null, etag)).toBe(false);
+    expect(matchesIfNoneMatch("", etag)).toBe(false);
+    expect(matchesIfNoneMatch(etag, etag)).toBe(true);
+    expect(matchesIfNoneMatch(`W/${etag}`, etag)).toBe(true);
+    expect(matchesIfNoneMatch(`"aaa", W/${etag}, "bbb"`, etag)).toBe(true);
+    expect(matchesIfNoneMatch("*", etag)).toBe(true);
+    expect(matchesIfNoneMatch('"fedcba9876543210"', etag)).toBe(false);
+    expect(matchesIfNoneMatch("0123456789abcdef", etag)).toBe(false);
+  });
+
+  test("non-blocking startup quota warm-up streams 0ms initial snapshot, pushes quota when ready, and tolerates server.close() before settlement", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-swr-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    await writeFile(todosPath, "Last updated: 2026-12-23\n\n## Ops\n- [ ] Fast load\n", "utf8");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    const agyGate = createGate();
+    const voiceGate = createGate();
+    const cacheKey = `miniapp-swr-${crypto.randomUUID()}`;
+    invalidateAntigravityQuotaCache(cacheKey);
+    invalidateElevenLabsQuotaCache(dir);
+
+    const server = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      model: "gemini-4-neon",
+      pollIntervalMs: 60_000,
+      heartbeatIntervalMs: 60_000,
+      nonBlockingQuotas: true,
+      readAntigravityQuota: (opts) =>
+        getCachedAntigravityQuota({
+          cliPath: "/usr/local/bin/agy",
+          cacheKey,
+          staleWhileRevalidate: opts?.staleWhileRevalidate,
+          onRefresh: opts?.onRefresh,
+          runner: async () => {
+            await agyGate.promise;
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                status: "SUCCESS",
+                command: {
+                  name: "usage",
+                  data: {
+                    groups: [
+                      {
+                        name: "Gemini Models",
+                        buckets: [
+                          {
+                            id: "gemini-5h",
+                            name: "Five Hour Limit Remaining",
+                            window: "5h",
+                            remaining_fraction: 0.91,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              }),
+            };
+          },
+        }),
+      readVoiceQuota: (opts) =>
+        getCachedElevenLabsQuota({
+          sharedDir: dir,
+          apiKey: "sk_test_swr",
+          staleWhileRevalidate: opts?.staleWhileRevalidate,
+          onRefresh: opts?.onRefresh,
+          fetchImpl: (async () => {
+            await voiceGate.promise;
+            return Response.json({
+              tier: "creator",
+              status: "active",
+              character_count: 15_000,
+              character_limit: 100_000,
+              next_character_count_reset_unix: 1_800_000_000,
+            });
+          }) as unknown as typeof fetch,
+        }),
+    });
+    handles.push(server);
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const validHeader = { "X-Telegram-Init-Data": signInitData(OWNER_ID) };
+    const abort = new AbortController();
+    const sseRes = await fetch(`${base}/api/events`, {
+      headers: validHeader,
+      signal: abort.signal,
+    });
+    const client = createSseClient(sseRes, abort);
+
+    // Initial SSE snapshot arrives immediately even though both quota fetchers are still blocked!
+    const initial = await client.nextEvent(1_000);
+    expect(initial.todos.openCount).toBe(1);
+    expect(initial.status.antigravityQuota).toBeNull();
+    expect(initial.status.voice.quota).toBeNull();
+
+    // Release slow Antigravity quota -> live SSE update arrives via onRefresh
+    agyGate.open();
+    const afterAgy = await client.nextEvent(1_500);
+    expect(afterAgy.status.antigravityQuota?.groups[0]?.buckets[0]?.remainingPercent).toBe(91);
+
+    // Release slow Voice quota -> live SSE update arrives via onRefresh
+    voiceGate.open();
+    const afterVoice = await client.nextEvent(1_500);
+    expect(afterVoice.status.voice.quota?.used).toBe(15_000);
+
+    await client.close();
+    invalidateAntigravityQuotaCache(cacheKey);
+    invalidateElevenLabsQuotaCache(dir);
+
+    // Verify closing server while background warm-up is still pending causes zero unhandled errors
+    const closeGate = createGate();
+    const closeKey = `miniapp-close-swr-${crypto.randomUUID()}`;
+    const shortServer = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      model: "gemini-4-neon",
+      pollIntervalMs: 60_000,
+      heartbeatIntervalMs: 60_000,
+      nonBlockingQuotas: true,
+      readAntigravityQuota: (opts) =>
+        getCachedAntigravityQuota({
+          cliPath: "/usr/local/bin/agy",
+          cacheKey: closeKey,
+          staleWhileRevalidate: opts?.staleWhileRevalidate,
+          onRefresh: opts?.onRefresh,
+          runner: async () => {
+            await closeGate.promise;
+            return { exitCode: 1, stdout: "" };
+          },
+        }),
+      readVoiceQuota: () => Promise.resolve(null),
+    });
+    await shortServer.close();
+    closeGate.open();
+    await Bun.sleep(25);
+    invalidateAntigravityQuotaCache(closeKey);
+  });
+
+  test("prevents slower initial SSE snapshot from overwriting a newer concurrent broadcast", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-sse-order-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    await writeFile(todosPath, "Last updated: 2026-12-23\n\n## Ops\n- [ ] Item 1\n", "utf8");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    let callNum = 0;
+    const initialReadStarted = createGate();
+    const releaseInitialRead = createGate();
+    const makeQuota = (pct: number): AntigravityQuotaSnapshot => ({
+      fetchedAt: Date.now(),
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            {
+              id: "gemini-5h",
+              name: "Five Hour Limit Remaining",
+              window: "5h",
+              remainingPercent: pct,
+              resetAt: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const server = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      model: "gemini-4-neon",
+      pollIntervalMs: 60_000,
+      heartbeatIntervalMs: 60_000,
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota: async () => {
+        const currentCall = ++callNum;
+        if (currentCall === 1) {
+          initialReadStarted.open();
+          await releaseInitialRead.promise;
+          return makeQuota(10);
+        }
+        if (currentCall === 2) return makeQuota(80);
+        return makeQuota(95);
+      },
+    });
+    handles.push(server);
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const validHeader = { "X-Telegram-Init-Data": signInitData(OWNER_ID) };
+    const abort = new AbortController();
+    const sseRes = await fetch(`${base}/api/events`, {
+      headers: validHeader,
+      signal: abort.signal,
+    });
+    const client = createSseClient(sseRes, abort);
+
+    // Wait until slow initial snapshot (#1) is in-flight
+    await initialReadStarted.promise;
+
+    // Trigger newer broadcast (#2) via POST /api/voice-replies while #1 is still blocked
+    const postRes = await fetch(`${base}/api/voice-replies`, {
+      method: "POST",
+      headers: { ...validHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(postRes.status).toBe(200);
+
+    // Client receives newer snapshot #2 (80%, voiceReplies: true) first
+    const firstDelivered = await client.nextEvent(1_500);
+    expect(firstDelivered.status.voiceReplies).toBe(true);
+    expect(firstDelivered.status.antigravityQuota?.groups[0]?.buckets[0]?.remainingPercent).toBe(
+      80,
+    );
+
+    // Now release the slower initial snapshot #1 (10%, voiceReplies: false) -> MUST BE DROPPED!
+    releaseInitialRead.open();
+    await Bun.sleep(40);
+
+    // Trigger snapshot #3 -> the VERY NEXT event on the stream must be #3 (95%), NEVER stale #1 (10%)!
+    await fetch(`${base}/api/voice-replies`, {
+      method: "POST",
+      headers: { ...validHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    const nextDelivered = await client.nextEvent(1_500);
+    expect(nextDelivered.status.voiceReplies).toBe(false);
+    expect(nextDelivered.status.antigravityQuota?.groups[0]?.buckets[0]?.remainingPercent).toBe(95);
+
+    await client.close();
+  });
+
+  test("cleans up live timers and watchers without leaking when SSE client aborts during initial snapshot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-sse-abort-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    await writeFile(todosPath, "Last updated: 2026-12-23\n\n## Ops\n- [ ] Base\n", "utf8");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    let snapshotReads = 0;
+    const firstReadStarted = createGate();
+    const releaseFirstRead = createGate();
+
+    const server = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      model: "gemini-4-neon",
+      pollIntervalMs: 35,
+      heartbeatIntervalMs: 35,
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota: async () => {
+        const readNo = ++snapshotReads;
+        if (readNo === 1) {
+          firstReadStarted.open();
+          await releaseFirstRead.promise;
+        }
+        return null;
+      },
+    });
+    handles.push(server);
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const validHeader = { "X-Telegram-Init-Data": signInitData(OWNER_ID) };
+
+    const abortA = new AbortController();
+    const resA = await fetch(`${base}/api/events`, { headers: validHeader, signal: abortA.signal });
+    const readerA = resA.body?.getReader();
+
+    await firstReadStarted.promise;
+    // Abort Client A BEFORE initial snapshot resolves
+    abortA.abort();
+    await readerA?.cancel().catch(() => undefined);
+    await Bun.sleep(20);
+
+    // Release abandoned initial read and wait multiple poll intervals -> ZERO extra polls may run!
+    releaseFirstRead.open();
+    await Bun.sleep(160);
+    const readsWhileIdle = snapshotReads;
+    await Bun.sleep(140);
+    expect(snapshotReads).toBe(readsWhileIdle);
+
+    // Subsequent Client B connects cleanly and receives its initial snapshot
+    const abortB = new AbortController();
+    const resB = await fetch(`${base}/api/events`, { headers: validHeader, signal: abortB.signal });
+    const clientB = createSseClient(resB, abortB);
+    const snapB = await clientB.nextEvent(1_500);
+    expect(snapB.todos.openCount).toBe(1);
+    await clientB.close();
+  });
+
+  test("serializes concurrent POST /api/voice-replies while refreshAndBroadcast is running so latest value always broadcasts without stale overwrite", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rachel-miniapp-voice-race-"));
+    cleanupPaths.push(dir);
+    const todosPath = join(dir, "todos.md");
+    await writeFile(todosPath, "Last updated: 2026-12-23\n\n## Ops\n- [ ] First\n", "utf8");
+    const store = new WorkStore(":memory:");
+    stores.push(store);
+
+    let readCount = 0;
+    const pollReadStarted = createGate();
+    const releasePollRead = createGate();
+
+    const server = await createMiniAppServer({
+      port: 0,
+      botToken: TEST_BOT_TOKEN,
+      ownerId: OWNER_ID,
+      todosPath,
+      sharedDir: dir,
+      store,
+      model: "gemini-4-neon",
+      pollIntervalMs: 60_000,
+      heartbeatIntervalMs: 60_000,
+      readVoiceQuota: () => Promise.resolve(null),
+      readAntigravityQuota: async () => {
+        const n = ++readCount;
+        // Call #1: initial SSE snapshot; Call #2: refreshAndBroadcast triggered by todos.md write
+        if (n === 2) {
+          pollReadStarted.open();
+          await releasePollRead.promise;
+        }
+        return null;
+      },
+    });
+    handles.push(server);
+
+    const base = `http://127.0.0.1:${server.port}`;
+    const validHeader = { "X-Telegram-Init-Data": signInitData(OWNER_ID) };
+    const abort = new AbortController();
+    const sseRes = await fetch(`${base}/api/events`, {
+      headers: validHeader,
+      signal: abort.signal,
+    });
+    const client = createSseClient(sseRes, abort);
+
+    const initial = await client.nextEvent(1_500);
+    expect(initial.status.voiceReplies).toBe(false);
+    expect(initial.todos.openCount).toBe(1);
+
+    // Trigger refreshAndBroadcast (#2) via fs.watch on todos.md; it pauses while voiceReplies is still false
+    await writeFile(
+      todosPath,
+      "Last updated: 2026-12-23\n\n## Ops\n- [ ] First\n- [ ] Second\n",
+      "utf8",
+    );
+    await pollReadStarted.promise;
+
+    // While refresh #2 is still running, toggle voiceReplies ON via POST /api/voice-replies
+    const postRes = await fetch(`${base}/api/voice-replies`, {
+      method: "POST",
+      headers: { ...validHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(postRes.status).toBe(200);
+    expect(await postRes.json()).toEqual({ voiceReplies: true });
+
+    // Release blocked refresh #2 -> stale #2 is dropped by seq ordering and refreshPending runs #3 with latest state!
+    releasePollRead.open();
+    const afterRace = await client.nextEvent(1_500);
+    expect(afterRace.status.voiceReplies).toBe(true);
+    expect(afterRace.todos.openCount).toBe(2);
+
+    await client.close();
+  });
+});
+
+describe("client localStorage cache helpers", () => {
+  function createMemoryStorage(options: { throwOnSet?: boolean; throwAll?: boolean } = {}) {
+    const map = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (key) => {
+        if (options.throwAll) throw new Error("storage blocked");
+        return map.get(key) ?? null;
+      },
+      setItem: (key, value) => {
+        if (options.throwAll || options.throwOnSet) throw new Error("QuotaExceededError");
+        map.set(key, value);
+      },
+      removeItem: (key) => {
+        if (options.throwAll) throw new Error("storage blocked");
+        map.delete(key);
+      },
+    };
+    return { map, storage };
+  }
+
+  test("validates HubSnapshot and Canvas cache entries, purges corrupt entries, and survives quota/storage errors", () => {
+    const { map, storage } = createMemoryStorage();
+    const validSnapshot: HubSnapshot = {
+      todos: {
+        lastUpdated: "2026-12-23",
+        openCount: 1,
+        sections: [{ title: "Work", items: ["Ship"] }],
+        recentDone: [],
+      },
+      status: {
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        effort: "xhigh",
+        voiceReplies: true,
+        antigravityQuota: null,
+        voice: { provider: "elevenlabs", model: "eleven_v4_turbo", quota: null, fetchedAt: null },
+        running: [],
+        recentRuns: [],
+        tasks: [],
+        connectors: [],
+      },
+      canvas: {
+        title: "Board",
+        subtitle: "Live",
+        updatedAt: 1_700_000_000_000,
+        sizeBytes: 120,
+        revision: "abcdef1234567890",
+      },
+      generatedAt: 1_700_000_000_500,
+    };
+
+    writeCachedSnapshot(storage, validSnapshot);
+    expect(readCachedSnapshot(storage)).toEqual(validSnapshot);
+
+    // Corrupt or schema-mismatched snapshot is rejected and purged cleanly
+    map.set(SNAPSHOT_CACHE_KEY, "{invalid-json");
+    expect(readCachedSnapshot(storage)).toBeNull();
+    expect(map.has(SNAPSHOT_CACHE_KEY)).toBe(false);
+
+    map.set(SNAPSHOT_CACHE_KEY, JSON.stringify({ todos: {}, status: { provider: "legacy" } }));
+    expect(readCachedSnapshot(storage)).toBeNull();
+    expect(map.has(SNAPSHOT_CACHE_KEY)).toBe(false);
+
+    // Revision-keyed canvas cache round-trips and evicts prior value on QuotaExceededError
+    const canvasSummary = validSnapshot.canvas;
+    if (!canvasSummary) throw new Error("Expected canvas summary");
+    writeCachedCanvas(storage, canvasSummary, "<h1>Chart</h1>");
+    expect(readCachedCanvas(storage)).toEqual({
+      canvas: canvasSummary,
+      html: "<h1>Chart</h1>",
+    });
+
+    const quotaStorage: StorageLike = {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: (key) => {
+        map.delete(key);
+      },
+    };
+    writeCachedCanvas(
+      quotaStorage,
+      { ...canvasSummary, revision: "newrev1234567890" },
+      "<h1>Huge</h1>",
+    );
+    expect(map.has(CANVAS_CACHE_KEY)).toBe(false);
+
+    // Fully blocked WebView storage never throws
+    const blocked = createMemoryStorage({ throwAll: true });
+    expect(readCachedSnapshot(blocked.storage)).toBeNull();
+    expect(readCachedCanvas(blocked.storage)).toBeNull();
+    expect(() => writeCachedSnapshot(blocked.storage, validSnapshot)).not.toThrow();
+    expect(() => writeCachedCanvas(blocked.storage, canvasSummary, "<p>hi</p>")).not.toThrow();
   });
 });
 

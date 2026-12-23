@@ -270,4 +270,161 @@ describe("fetchAntigravityQuota & getCachedAntigravityQuota", () => {
     expect(runs).toBe(3);
     expect(remaining(refreshed)).toBe(64);
   });
+
+  test("staleWhileRevalidate returns immediately, deduplicates concurrent callers, notifies all listeners, and never loops on failure", async () => {
+    const createGate = () => {
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+      return { promise, open: () => resolve(undefined) };
+    };
+    let clock = 500_000;
+    let runs = 0;
+    let gate = createGate();
+    let shouldFail = false;
+    let fraction = 0.75;
+
+    const makeUsageStdout = (rem: number) =>
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                buckets: [
+                  {
+                    id: "gemini-5h",
+                    name: "Five Hour Limit Remaining",
+                    window: "5h",
+                    remaining_fraction: rem,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
+
+    const runner: UsageCliRunner = async () => {
+      runs += 1;
+      await gate.promise;
+      if (shouldFail) return { exitCode: 1, stdout: "" };
+      return { exitCode: 0, stdout: makeUsageStdout(fraction) };
+    };
+
+    const baseOpts = {
+      cliPath: "/usr/local/bin/agy",
+      cacheKey: "test-swr-cache",
+      runner,
+      now: () => clock,
+    };
+
+    // 1. Cold start SWR returns null immediately without awaiting slow runner;
+    //    concurrent SWR + throwing listener + second listener all attach to 1 in-flight fetch.
+    let listenerACalls = 0;
+    let listenerBCalls = 0;
+    const listenerADone = createGate();
+    const listenerBDone = createGate();
+
+    const first = await getCachedAntigravityQuota({
+      ...baseOpts,
+      staleWhileRevalidate: true,
+      onRefresh: () => {
+        listenerACalls += 1;
+        listenerADone.open();
+        throw new Error("listener error must be isolated");
+      },
+    });
+    const second = await getCachedAntigravityQuota({
+      ...baseOpts,
+      staleWhileRevalidate: true,
+      onRefresh: () => {
+        listenerBCalls += 1;
+        listenerBDone.open();
+      },
+    });
+
+    expect(first).toBeNull();
+    expect(second).toBeNull();
+    expect(runs).toBe(1);
+    expect(listenerACalls).toBe(0);
+    expect(listenerBCalls).toBe(0);
+
+    // Release slow fetch -> both listeners fire and cache is now warm with 75%
+    gate.open();
+    await Promise.all([listenerADone.promise, listenerBDone.promise]);
+    expect(listenerACalls).toBe(1);
+    expect(listenerBCalls).toBe(1);
+
+    const warm = await getCachedAntigravityQuota({ ...baseOpts, staleWhileRevalidate: true });
+    expect(warm?.groups[0]?.buckets[0]?.remainingPercent).toBe(75);
+    expect(runs).toBe(1);
+
+    // 2. After TTL expiry, SWR returns stale value (75%) immediately while refreshing in background;
+    //    on failure, expiresAt is committed BEFORE invoking onRefresh so re-calling SWR inside onRefresh never loops!
+    clock += ANTIGRAVITY_QUOTA_TTL_MS + 1_000;
+    shouldFail = true;
+    gate = createGate();
+
+    let failNotifications = 0;
+    const failNotified = createGate();
+    const onFailRefresh = () => {
+      failNotifications += 1;
+      // Simulate server triggerRefresh -> getHubSnapshot -> getCachedAntigravityQuota(SWR)
+      getCachedAntigravityQuota({
+        ...baseOpts,
+        staleWhileRevalidate: true,
+        onRefresh: onFailRefresh,
+      }).catch(() => undefined);
+      failNotified.open();
+    };
+
+    const staleImmediate = await getCachedAntigravityQuota({
+      ...baseOpts,
+      staleWhileRevalidate: true,
+      onRefresh: onFailRefresh,
+    });
+    expect(staleImmediate?.groups[0]?.buckets[0]?.remainingPercent).toBe(75);
+    expect(runs).toBe(2);
+
+    gate.open();
+    await failNotified.promise;
+    await Bun.sleep(20);
+    // Must stay at 2 runs (ZERO infinite loop on failure!) and retain stale value during backoff.
+    expect(runs).toBe(2);
+    expect(failNotifications).toBe(1);
+
+    // 3. Invalidation during an in-flight refresh prevents stale settlement from polluting cache
+    clock += 31_000;
+    shouldFail = false;
+    fraction = 0.42;
+    gate = createGate();
+    let staleListenerCalled = false;
+
+    const beforeInvalidate = await getCachedAntigravityQuota({
+      ...baseOpts,
+      staleWhileRevalidate: true,
+      onRefresh: () => {
+        staleListenerCalled = true;
+      },
+    });
+    expect(beforeInvalidate?.groups[0]?.buckets[0]?.remainingPercent).toBe(75);
+    expect(runs).toBe(3);
+
+    invalidateAntigravityQuotaCache("test-swr-cache");
+    gate.open();
+    await Bun.sleep(20);
+    expect(staleListenerCalled).toBe(false);
+
+    // Cache remains cleared until next explicit read
+    gate = createGate();
+    const afterInvalidate = await getCachedAntigravityQuota({
+      ...baseOpts,
+      staleWhileRevalidate: true,
+    });
+    expect(afterInvalidate).toBeNull();
+    expect(runs).toBe(4);
+    gate.open();
+    await Bun.sleep(10);
+  });
 });

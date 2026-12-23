@@ -41,6 +41,8 @@ export interface FetchAntigravityQuotaOptions {
 export interface CachedAntigravityQuotaOptions extends FetchAntigravityQuotaOptions {
   ttlMs?: number;
   cacheKey?: string;
+  staleWhileRevalidate?: boolean;
+  onRefresh?: () => void;
 }
 
 const bucketSchema = z.object({
@@ -158,13 +160,74 @@ interface QuotaCacheEntry {
   value: AntigravityQuotaSnapshot | null;
   expiresAt: number;
   inflight: Promise<AntigravityQuotaSnapshot | null> | null;
+  listeners: Set<() => void>;
 }
 
 const quotaCache = new Map<string, QuotaCacheEntry>();
 
+function notifyListeners(listeners: Iterable<() => void>): void {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {
+      /* Isolate listener failures from cache settlement. */
+    }
+  }
+}
+
 export function invalidateAntigravityQuotaCache(cacheKey?: string): void {
   if (cacheKey) quotaCache.delete(cacheKey);
   else quotaCache.clear();
+}
+
+function finalizeAntigravityQuota(
+  key: string,
+  entry: QuotaCacheEntry,
+  quota: AntigravityQuotaSnapshot | null,
+  now: () => number,
+  ttlMs: number,
+): AntigravityQuotaSnapshot | null {
+  if (quotaCache.get(key) !== entry) return quota ?? entry.value;
+  const nextValue = quota ?? entry.value;
+  const nextExpiresAt = quota ? now() + ttlMs : now() + Math.min(ttlMs, STALE_FALLBACK_TTL_MS);
+  const pendingListeners = [...entry.listeners];
+  entry.listeners.clear();
+  // Write updated entry BEFORE invoking listeners so listener -> getCachedAntigravityQuota
+  // hits the fresh expiresAt and never triggers a refresh loop even on repeated failures.
+  quotaCache.set(key, {
+    value: nextValue,
+    expiresAt: nextExpiresAt,
+    inflight: null,
+    listeners: new Set(),
+  });
+  notifyListeners(pendingListeners);
+  return nextValue;
+}
+
+function resolveExistingQuota(
+  cached: QuotaCacheEntry | undefined,
+  current: number,
+  options: CachedAntigravityQuotaOptions,
+): Promise<AntigravityQuotaSnapshot | null> | null {
+  if (!cached) return null;
+  if (current < cached.expiresAt) return Promise.resolve(cached.value);
+  if (cached.inflight === null) return null;
+  if (options.onRefresh) cached.listeners.add(options.onRefresh);
+  return options.staleWhileRevalidate ? Promise.resolve(cached.value) : cached.inflight;
+}
+
+function createPendingQuotaEntry(
+  cached: QuotaCacheEntry | undefined,
+  onRefresh?: () => void,
+): QuotaCacheEntry {
+  const listeners = new Set<() => void>();
+  if (onRefresh) listeners.add(onRefresh);
+  return {
+    value: cached?.value ?? null,
+    expiresAt: cached?.expiresAt ?? 0,
+    inflight: null,
+    listeners,
+  };
 }
 
 export function getCachedAntigravityQuota(
@@ -173,40 +236,17 @@ export function getCachedAntigravityQuota(
   const key = options.cacheKey ?? options.cliPath?.trim() ?? "default";
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? ANTIGRAVITY_QUOTA_TTL_MS;
-  const current = now();
   const cached = quotaCache.get(key);
 
-  if (cached && current < cached.expiresAt) return Promise.resolve(cached.value);
-  if (cached && cached.inflight !== null) return cached.inflight;
+  const existing = resolveExistingQuota(cached, now(), options);
+  if (existing) return existing;
 
-  const inflight = fetchAntigravityQuota(options)
-    .then((quota) => {
-      if (quota) {
-        quotaCache.set(key, { value: quota, expiresAt: now() + ttlMs, inflight: null });
-        return quota;
-      }
-      const stale = quotaCache.get(key)?.value ?? null;
-      quotaCache.set(key, {
-        value: stale,
-        expiresAt: now() + Math.min(ttlMs, STALE_FALLBACK_TTL_MS),
-        inflight: null,
-      });
-      return stale;
-    })
-    .catch(() => {
-      const stale = quotaCache.get(key)?.value ?? null;
-      quotaCache.set(key, {
-        value: stale,
-        expiresAt: now() + Math.min(ttlMs, STALE_FALLBACK_TTL_MS),
-        inflight: null,
-      });
-      return stale;
-    });
-
-  quotaCache.set(key, {
-    value: cached?.value ?? null,
-    expiresAt: cached?.expiresAt ?? 0,
-    inflight,
-  });
-  return inflight;
+  const entry = createPendingQuotaEntry(cached, options.onRefresh);
+  const inflight = fetchAntigravityQuota(options).then(
+    (quota) => finalizeAntigravityQuota(key, entry, quota, now, ttlMs),
+    () => finalizeAntigravityQuota(key, entry, null, now, ttlMs),
+  );
+  entry.inflight = inflight;
+  quotaCache.set(key, entry);
+  return options.staleWhileRevalidate ? Promise.resolve(entry.value) : inflight;
 }

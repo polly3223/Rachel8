@@ -14,6 +14,7 @@ export const ELEVENLABS_CHUNK_CHARS = 2_400;
 export const ELEVENLABS_TIMEOUT_MS = 180_000;
 export const ELEVENLABS_QUOTA_TTL_MS = 60_000;
 export const ELEVENLABS_QUOTA_TIMEOUT_MS = 5_000;
+const STALE_FALLBACK_TTL_MS = 30_000;
 export const MAX_SPEAK_CHARS = 15_000;
 
 const ITALIAN_HINT = /\b(il|la|le|gli|del|della|per|che|con|non|sono|nel|sul|alla|dei|degli)\b/i;
@@ -166,9 +167,20 @@ interface QuotaCacheEntry {
   value: ElevenLabsQuota | null;
   expiresAt: number;
   inflight: Promise<ElevenLabsQuota | null> | null;
+  listeners: Set<() => void>;
 }
 
 const quotaCache = new Map<string, QuotaCacheEntry>();
+
+function notifyQuotaListeners(listeners: Iterable<() => void>): void {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {
+      /* Isolate listener failures from cache settlement. */
+    }
+  }
+}
 
 export function invalidateElevenLabsQuotaCache(sharedDir?: string): void {
   if (sharedDir) quotaCache.delete(sharedDir);
@@ -177,6 +189,8 @@ export function invalidateElevenLabsQuotaCache(sharedDir?: string): void {
 
 export interface CachedQuotaOptions extends FetchQuotaOptions {
   ttlMs?: number;
+  staleWhileRevalidate?: boolean;
+  onRefresh?: () => void;
 }
 
 async function resolveOptionalElevenLabsKey(
@@ -190,41 +204,101 @@ async function resolveOptionalElevenLabsKey(
   }
 }
 
-export async function getCachedElevenLabsQuota(
+type QuotaFetchOutcome =
+  { kind: "no_key" } | { kind: "ok"; quota: ElevenLabsQuota } | { kind: "error" };
+
+async function runCachedElevenLabsFetch(
+  options: CachedQuotaOptions,
+  sharedDir: string,
+  now: () => number,
+): Promise<QuotaFetchOutcome> {
+  const apiKey = await resolveOptionalElevenLabsKey(options, sharedDir);
+  if (!apiKey) return { kind: "no_key" };
+  try {
+    const quota = await fetchElevenLabsQuota({ ...options, apiKey, sharedDir, now });
+    return { kind: "ok", quota };
+  } catch {
+    return { kind: "error" };
+  }
+}
+
+function finalizeElevenLabsQuota(
+  sharedDir: string,
+  entry: QuotaCacheEntry,
+  outcome: QuotaFetchOutcome,
+  now: () => number,
+  ttlMs: number,
+): ElevenLabsQuota | null {
+  if (quotaCache.get(sharedDir) !== entry) {
+    return outcome.kind === "ok" ? outcome.quota : null;
+  }
+  const pendingListeners = [...entry.listeners];
+  entry.listeners.clear();
+  if (outcome.kind === "no_key") {
+    quotaCache.delete(sharedDir);
+    if (entry.value !== null) notifyQuotaListeners(pendingListeners);
+    return null;
+  }
+  const nextValue = outcome.kind === "ok" ? outcome.quota : entry.value;
+  const nextExpiresAt =
+    outcome.kind === "ok" ? now() + ttlMs : now() + Math.min(ttlMs, STALE_FALLBACK_TTL_MS);
+  // Write updated entry BEFORE invoking listeners so listener -> getCachedElevenLabsQuota
+  // hits the fresh expiresAt and never triggers a refresh loop even on repeated failures.
+  quotaCache.set(sharedDir, {
+    value: nextValue,
+    expiresAt: nextExpiresAt,
+    inflight: null,
+    listeners: new Set(),
+  });
+  notifyQuotaListeners(pendingListeners);
+  return nextValue;
+}
+
+function resolveExistingElevenLabsQuota(
+  cached: QuotaCacheEntry | undefined,
+  current: number,
+  options: CachedQuotaOptions,
+): Promise<ElevenLabsQuota | null> | null {
+  if (!cached) return null;
+  if (current < cached.expiresAt) return Promise.resolve(cached.value);
+  if (cached.inflight === null) return null;
+  if (options.onRefresh) cached.listeners.add(options.onRefresh);
+  return options.staleWhileRevalidate ? Promise.resolve(cached.value) : cached.inflight;
+}
+
+function createPendingElevenLabsEntry(
+  cached: QuotaCacheEntry | undefined,
+  onRefresh?: () => void,
+): QuotaCacheEntry {
+  const listeners = new Set<() => void>();
+  if (onRefresh) listeners.add(onRefresh);
+  return {
+    value: cached?.value ?? null,
+    expiresAt: cached?.expiresAt ?? 0,
+    inflight: null,
+    listeners,
+  };
+}
+
+export function getCachedElevenLabsQuota(
   options: CachedQuotaOptions = {},
 ): Promise<ElevenLabsQuota | null> {
   const sharedDir = options.sharedDir ?? env.SHARED_FOLDER_PATH;
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? ELEVENLABS_QUOTA_TTL_MS;
-  const current = now();
   const cached = quotaCache.get(sharedDir);
-  if (cached && current < cached.expiresAt) return cached.value;
-  if (cached?.inflight) return cached.inflight;
 
-  const apiKey = await resolveOptionalElevenLabsKey(options, sharedDir);
-  if (!apiKey) return null;
+  const existing = resolveExistingElevenLabsQuota(cached, now(), options);
+  if (existing) return existing;
 
-  const inflight = fetchElevenLabsQuota({ ...options, apiKey, sharedDir, now })
-    .then((quota) => {
-      quotaCache.set(sharedDir, { value: quota, expiresAt: now() + ttlMs, inflight: null });
-      return quota;
-    })
-    .catch(() => {
-      const stale = quotaCache.get(sharedDir)?.value ?? null;
-      quotaCache.set(sharedDir, {
-        value: stale,
-        expiresAt: now() + Math.min(ttlMs, 30_000),
-        inflight: null,
-      });
-      return stale;
-    });
-
-  quotaCache.set(sharedDir, {
-    value: cached?.value ?? null,
-    expiresAt: cached?.expiresAt ?? 0,
-    inflight,
-  });
-  return inflight;
+  const entry = createPendingElevenLabsEntry(cached, options.onRefresh);
+  const inflight = runCachedElevenLabsFetch(options, sharedDir, now).then(
+    (outcome) => finalizeElevenLabsQuota(sharedDir, entry, outcome, now, ttlMs),
+    () => finalizeElevenLabsQuota(sharedDir, entry, { kind: "error" }, now, ttlMs),
+  );
+  entry.inflight = inflight;
+  quotaCache.set(sharedDir, entry);
+  return options.staleWhileRevalidate ? Promise.resolve(entry.value) : inflight;
 }
 
 export function resolveSpeed(

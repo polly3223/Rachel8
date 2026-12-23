@@ -1,16 +1,20 @@
+import { createHash } from "node:crypto";
 import { existsSync, type FSWatcher, mkdirSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { z } from "zod";
 
-import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
+import {
+  type AntigravityQuotaSnapshot,
+  getCachedAntigravityQuota,
+} from "../ai/antigravity-quota.ts";
 import { logger } from "../lib/logger.ts";
 import { setVoiceReplies } from "../lib/reasoning-effort.ts";
 import type { WorkStore } from "../lib/work-store.ts";
-import type { ElevenLabsQuota } from "../telegram/voice.ts";
+import { type ElevenLabsQuota, getCachedElevenLabsQuota } from "../telegram/voice.ts";
 import { verifyTelegramInitData } from "./auth.ts";
-import { getHubSnapshot, readCanvas } from "./data.ts";
+import { getHubSnapshot, type QuotaReadOptions, readCanvas } from "./data.ts";
 import type { HubSnapshot } from "./types.ts";
 
 const SECURITY_HEADERS = {
@@ -57,8 +61,9 @@ export interface MiniAppServerOptions {
   defaultEffort?: string;
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
-  readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
-  readAntigravityQuota?: () => Promise<AntigravityQuotaSnapshot | null>;
+  readVoiceQuota?: (options?: QuotaReadOptions) => Promise<ElevenLabsQuota | null>;
+  readAntigravityQuota?: (options?: QuotaReadOptions) => Promise<AntigravityQuotaSnapshot | null>;
+  nonBlockingQuotas?: boolean;
 }
 
 export interface MiniAppServerHandle {
@@ -73,9 +78,64 @@ interface StaticFileAsset {
 
 interface StaticBundle {
   html: string;
+  htmlEtag: string;
   css: string;
+  cssEtag: string;
   js: string;
+  jsEtag: string;
   assets: Map<string, StaticFileAsset>;
+}
+
+interface SseClient {
+  controller: ReadableStreamDefaultController<Uint8Array>;
+  lastDeliveredSeq: number;
+  closed: boolean;
+  cleanupAbort: () => void;
+}
+
+function sha256Hex(content: string | Uint8Array): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function formatEtag(content: string | Uint8Array): string {
+  return `"${sha256Hex(content).slice(0, 16)}"`;
+}
+
+export function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === "*") return true;
+  for (const part of trimmed.split(",")) {
+    const candidate = part.trim();
+    if (candidate === "*") return true;
+    const normalized = candidate.startsWith("W/") ? candidate.slice(2) : candidate;
+    if (normalized === etag) return true;
+  }
+  return false;
+}
+
+function serveConditionalAsset(
+  req: Request,
+  body: string,
+  contentType: string,
+  etag: string,
+  extraHeaders?: Record<string, string>,
+): Response {
+  const baseHeaders = {
+    ...SECURITY_HEADERS,
+    "Cache-Control": "no-cache",
+    ETag: etag,
+  };
+  if (matchesIfNoneMatch(req.headers.get("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
+  return new Response(body, {
+    headers: {
+      ...baseHeaders,
+      ...extraHeaders,
+      "Content-Type": contentType,
+    },
+  });
 }
 
 function resolveWebDir(): string {
@@ -87,7 +147,7 @@ function resolveWebDir(): string {
 async function buildStaticAssets(): Promise<StaticBundle> {
   const webDir = resolveWebDir();
   const assetsDir = join(webDir, "assets");
-  const [html, css, compiled, geistWoff2, geistMonoWoff2, logoSvg, faviconSvg, appleTouchIcon] =
+  const [rawHtml, css, compiled, geistWoff2, geistMonoWoff2, logoSvg, faviconSvg, appleTouchIcon] =
     await Promise.all([
       readFile(join(webDir, "index.html"), "utf8"),
       readFile(join(webDir, "styles.css"), "utf8"),
@@ -108,7 +168,18 @@ async function buildStaticAssets(): Promise<StaticBundle> {
     throw new Error(`Mini App client build failed: ${details || "no bundle output"}`);
   }
 
+  const js = await compiled.outputs[0].text();
+  const stylesHash = sha256Hex(css).slice(0, 8);
+  const jsHash = sha256Hex(js).slice(0, 8);
+  const stylesPath = `/styles.${stylesHash}.css`;
+  const jsPath = `/app.${jsHash}.js`;
+  const html = rawHtml
+    .replaceAll('href="/styles.css"', `href="${stylesPath}"`)
+    .replaceAll('src="/app.js"', `src="${jsPath}"`);
+
   const assets = new Map<string, StaticFileAsset>([
+    [stylesPath, { body: css, contentType: "text/css; charset=utf-8" }],
+    [jsPath, { body: js, contentType: "application/javascript; charset=utf-8" }],
     ["/fonts/geist-latin.woff2", { body: geistWoff2, contentType: "font/woff2" }],
     ["/fonts/geist-mono-latin.woff2", { body: geistMonoWoff2, contentType: "font/woff2" }],
     ["/logo.svg", { body: logoSvg, contentType: "image/svg+xml; charset=utf-8" }],
@@ -116,7 +187,15 @@ async function buildStaticAssets(): Promise<StaticBundle> {
     ["/apple-touch-icon.png", { body: appleTouchIcon, contentType: "image/png" }],
   ]);
 
-  return { html, css, js: await compiled.outputs[0].text(), assets };
+  return {
+    html,
+    htmlEtag: formatEtag(html),
+    css,
+    cssEtag: formatEtag(css),
+    js,
+    jsEtag: formatEtag(js),
+    assets,
+  };
 }
 
 function formatSseEvent(eventName: string, payload: HubSnapshot): Uint8Array {
@@ -130,9 +209,13 @@ export async function createMiniAppServer(
   const hostname = options.hostname ?? "127.0.0.1";
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
+  const nonBlockingQuotas =
+    options.nonBlockingQuotas ?? !(options.readVoiceQuota || options.readAntigravityQuota);
 
-  const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const clients = new Set<SseClient>();
   let closed = false;
+  let nextSnapshotSeq = 0;
+  let lastAppliedSeq = 0;
   let lastFingerprint = "";
   let refreshRunning = false;
   let refreshPending = false;
@@ -140,6 +223,10 @@ export async function createMiniAppServer(
   let watchDebounce: ReturnType<typeof setTimeout> | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  const triggerRefresh = () => {
+    refreshAndBroadcast().catch(() => undefined);
+  };
 
   const readSnapshot = () =>
     getHubSnapshot({
@@ -151,26 +238,75 @@ export async function createMiniAppServer(
       defaultEffort: options.defaultEffort,
       readVoiceQuota: options.readVoiceQuota,
       readAntigravityQuota: options.readAntigravityQuota,
+      nonBlockingQuotas,
+      onQuotaRefreshed: nonBlockingQuotas ? triggerRefresh : undefined,
     });
 
-  function removeClient(controller: ReadableStreamDefaultController<Uint8Array>): void {
-    clients.delete(controller);
-    if (clients.size === 0) stopLiveLoop();
+  async function readSequencedSnapshot(): Promise<{
+    seq: number;
+    snapshot: HubSnapshot;
+    fingerprint: string;
+  }> {
+    const seq = ++nextSnapshotSeq;
+    const result = await readSnapshot();
+    return { seq, ...result };
   }
 
-  function broadcastChunk(chunk: Uint8Array): void {
-    for (const controller of [...clients]) {
+  function closeClient(client: SseClient): void {
+    if (client.closed) return;
+    client.closed = true;
+    client.cleanupAbort();
+    clients.delete(client);
+    if (clients.size === 0) stopLiveLoop();
+    try {
+      client.controller.close();
+    } catch {
+      /* Already closed. */
+    }
+  }
+
+  function sendToClient(client: SseClient, chunk: Uint8Array, seq: number): void {
+    if (client.closed || seq <= client.lastDeliveredSeq) return;
+    try {
+      client.controller.enqueue(chunk);
+      client.lastDeliveredSeq = seq;
+    } catch {
+      closeClient(client);
+    }
+  }
+
+  function broadcastPing(): void {
+    for (const client of [...clients]) {
+      if (client.closed) continue;
       try {
-        controller.enqueue(chunk);
+        client.controller.enqueue(PING_CHUNK);
       } catch {
-        removeClient(controller);
+        closeClient(client);
       }
     }
   }
 
-  const triggerRefresh = () => {
-    refreshAndBroadcast().catch(() => undefined);
-  };
+  function publishSnapshot(seq: number, snapshot: HubSnapshot, fingerprint: string): void {
+    if (closed || seq < lastAppliedSeq) return;
+    const changed = lastFingerprint === "" || fingerprint !== lastFingerprint;
+    lastAppliedSeq = seq;
+    lastFingerprint = fingerprint;
+
+    let chunk: Uint8Array | null = null;
+    const getChunk = () => {
+      chunk ??= formatSseEvent("hub", snapshot);
+      return chunk;
+    };
+
+    if (changed) {
+      for (const client of [...clients]) sendToClient(client, getChunk(), seq);
+      return;
+    }
+
+    for (const client of [...clients]) {
+      if (client.lastDeliveredSeq === 0) sendToClient(client, getChunk(), seq);
+    }
+  }
 
   async function refreshAndBroadcast(): Promise<void> {
     if (closed || clients.size === 0) return;
@@ -180,11 +316,8 @@ export async function createMiniAppServer(
     }
     refreshRunning = true;
     try {
-      const { snapshot, fingerprint } = await readSnapshot();
-      if (fingerprint !== lastFingerprint) {
-        lastFingerprint = fingerprint;
-        broadcastChunk(formatSseEvent("hub", snapshot));
-      }
+      const { seq, snapshot, fingerprint } = await readSequencedSnapshot();
+      if (!closed && clients.size > 0) publishSnapshot(seq, snapshot, fingerprint);
     } catch (error) {
       logger.warn("Mini App live refresh failed", { error: String(error) });
     } finally {
@@ -197,6 +330,7 @@ export async function createMiniAppServer(
   }
 
   function scheduleWatchRefresh(): void {
+    if (closed || clients.size === 0) return;
     if (watchDebounce) clearTimeout(watchDebounce);
     watchDebounce = setTimeout(() => {
       watchDebounce = null;
@@ -272,7 +406,7 @@ export async function createMiniAppServer(
     pollTimer = setInterval(triggerRefresh, pollIntervalMs);
 
     heartbeatTimer = setInterval(() => {
-      if (clients.size > 0) broadcastChunk(PING_CHUNK);
+      if (clients.size > 0) broadcastPing();
     }, heartbeatIntervalMs);
   }
 
@@ -293,6 +427,7 @@ export async function createMiniAppServer(
       heartbeatTimer = null;
     }
     lastFingerprint = "";
+    lastAppliedSeq = ++nextSnapshotSeq;
   }
 
   function authorize(req: Request): Response | null {
@@ -305,7 +440,7 @@ export async function createMiniAppServer(
     );
   }
 
-  function serveStaticAsset(pathname: string): Response | null {
+  function serveStaticAsset(pathname: string, req: Request): Response | null {
     if (pathname === "/health") {
       return Response.json(
         { ok: true },
@@ -313,32 +448,20 @@ export async function createMiniAppServer(
       );
     }
     if (pathname === "/") {
-      return new Response(assets.html, {
-        headers: {
-          ...SECURITY_HEADERS,
-          "Content-Security-Policy": HTML_CSP,
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
+      return serveConditionalAsset(req, assets.html, "text/html; charset=utf-8", assets.htmlEtag, {
+        "Content-Security-Policy": HTML_CSP,
       });
     }
     if (pathname === "/styles.css") {
-      return new Response(assets.css, {
-        headers: {
-          ...SECURITY_HEADERS,
-          "Content-Type": "text/css; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
-      });
+      return serveConditionalAsset(req, assets.css, "text/css; charset=utf-8", assets.cssEtag);
     }
     if (pathname === "/app.js") {
-      return new Response(assets.js, {
-        headers: {
-          ...SECURITY_HEADERS,
-          "Content-Type": "application/javascript; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
-      });
+      return serveConditionalAsset(
+        req,
+        assets.js,
+        "application/javascript; charset=utf-8",
+        assets.jsEtag,
+      );
     }
     const staticFile = assets.assets.get(pathname);
     if (staticFile) {
@@ -354,41 +477,43 @@ export async function createMiniAppServer(
   }
 
   function createEventsResponse(req: Request): Response {
-    let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let activeClient: SseClient | null = null;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        activeController = controller;
-        clients.add(controller);
-        startLiveLoop();
-
-        const cleanup = () => {
-          removeClient(controller);
+        if (closed || req.signal.aborted) {
           try {
             controller.close();
           } catch {
             /* Already closed. */
           }
+          return;
+        }
+        const onAbort = () => {
+          if (activeClient) closeClient(activeClient);
         };
-        req.signal.addEventListener("abort", cleanup, { once: true });
+        const client: SseClient = {
+          controller,
+          lastDeliveredSeq: 0,
+          closed: false,
+          cleanupAbort: () => req.signal.removeEventListener("abort", onAbort),
+        };
+        activeClient = client;
+        req.signal.addEventListener("abort", onAbort, { once: true });
+        clients.add(client);
+        startLiveLoop();
 
-        readSnapshot()
-          .then(({ snapshot, fingerprint }) => {
-            if (closed || !clients.has(controller)) return;
-            const changedForOthers = lastFingerprint !== "" && fingerprint !== lastFingerprint;
-            lastFingerprint = fingerprint;
-            if (changedForOthers) {
-              broadcastChunk(formatSseEvent("hub", snapshot));
-            } else {
-              controller.enqueue(formatSseEvent("hub", snapshot));
-            }
+        readSequencedSnapshot()
+          .then(({ seq, snapshot, fingerprint }) => {
+            if (closed || client.closed || !clients.has(client)) return;
+            publishSnapshot(seq, snapshot, fingerprint);
           })
           .catch((error) => {
             logger.warn("Mini App initial snapshot failed", { error: String(error) });
-            cleanup();
+            closeClient(client);
           });
       },
       cancel() {
-        if (activeController) removeClient(activeController);
+        if (activeClient) closeClient(activeClient);
       },
     });
     return new Response(stream, { headers: SSE_HEADERS });
@@ -421,6 +546,7 @@ export async function createMiniAppServer(
       );
     }
     await setVoiceReplies(options.sharedDir, parsed.data.enabled);
+    lastAppliedSeq = ++nextSnapshotSeq;
     await refreshAndBroadcast();
     return Response.json(
       { voiceReplies: parsed.data.enabled },
@@ -456,7 +582,7 @@ export async function createMiniAppServer(
       if (req.method !== "GET") {
         return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
       }
-      const staticResponse = serveStaticAsset(pathname);
+      const staticResponse = serveStaticAsset(pathname, req);
       if (staticResponse) return staticResponse;
 
       const apiResponse = await handleApiRequest(pathname, req);
@@ -466,20 +592,26 @@ export async function createMiniAppServer(
     },
   });
 
+  if (nonBlockingQuotas) {
+    const warmOpts: QuotaReadOptions = { staleWhileRevalidate: true, onRefresh: triggerRefresh };
+    const warmAgy = options.readAntigravityQuota
+      ? options.readAntigravityQuota(warmOpts)
+      : getCachedAntigravityQuota(warmOpts);
+    const warmVoice = options.readVoiceQuota
+      ? options.readVoiceQuota(warmOpts)
+      : getCachedElevenLabsQuota({ sharedDir: options.sharedDir, ...warmOpts });
+    warmAgy.catch(() => undefined);
+    warmVoice.catch(() => undefined);
+  }
+
   return {
     port: server.port ?? options.port,
     async close() {
       if (closed) return;
       closed = true;
+      refreshPending = false;
       stopLiveLoop();
-      for (const controller of [...clients]) {
-        try {
-          controller.close();
-        } catch {
-          /* Already closed. */
-        }
-      }
-      clients.clear();
+      for (const client of [...clients]) closeClient(client);
       await server.stop(true);
     },
   };

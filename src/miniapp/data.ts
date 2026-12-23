@@ -446,13 +446,40 @@ function buildRunningItems(
   );
 }
 
+export interface QuotaReadOptions {
+  staleWhileRevalidate?: boolean;
+  onRefresh?: () => void;
+}
+
+function resolveVoiceQuota(options: SnapshotOptions): Promise<ElevenLabsQuota | null> {
+  const quotaOpts: QuotaReadOptions = {
+    staleWhileRevalidate: options.nonBlockingQuotas,
+    onRefresh: options.onQuotaRefreshed,
+  };
+  if (options.readVoiceQuota) {
+    return options.readVoiceQuota(quotaOpts).catch(() => null);
+  }
+  return getCachedElevenLabsQuota({
+    sharedDir: options.sharedDir,
+    staleWhileRevalidate: options.nonBlockingQuotas,
+    onRefresh: options.onQuotaRefreshed,
+  });
+}
+
 function resolveAntigravityQuota(
   options: SnapshotOptions,
 ): Promise<AntigravityQuotaSnapshot | null> {
+  const quotaOpts: QuotaReadOptions = {
+    staleWhileRevalidate: options.nonBlockingQuotas,
+    onRefresh: options.onQuotaRefreshed,
+  };
   if (options.readAntigravityQuota) {
-    return options.readAntigravityQuota().catch(() => null);
+    return options.readAntigravityQuota(quotaOpts).catch(() => null);
   }
-  return getCachedAntigravityQuota();
+  return getCachedAntigravityQuota({
+    staleWhileRevalidate: options.nonBlockingQuotas,
+    onRefresh: options.onQuotaRefreshed,
+  });
 }
 
 function mapAntigravityQuota(
@@ -481,8 +508,10 @@ export interface SnapshotOptions {
   ownerId: number;
   model: string;
   defaultEffort?: string;
-  readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
-  readAntigravityQuota?: () => Promise<AntigravityQuotaSnapshot | null>;
+  readVoiceQuota?: (options?: QuotaReadOptions) => Promise<ElevenLabsQuota | null>;
+  readAntigravityQuota?: (options?: QuotaReadOptions) => Promise<AntigravityQuotaSnapshot | null>;
+  nonBlockingQuotas?: boolean;
+  onQuotaRefreshed?: () => void;
 }
 
 export async function getHubSnapshot(
@@ -494,9 +523,7 @@ export async function getHubSnapshot(
       getReasoningEffort(options.sharedDir, options.defaultEffort),
       getVoiceReplies(options.sharedDir),
       readConnectorSummaries(options.sharedDir),
-      options.readVoiceQuota
-        ? options.readVoiceQuota().catch(() => null)
-        : getCachedElevenLabsQuota({ sharedDir: options.sharedDir }),
+      resolveVoiceQuota(options),
       resolveAntigravityQuota(options),
       readCanvas(options.sharedDir),
     ]);

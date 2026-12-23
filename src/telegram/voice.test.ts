@@ -469,4 +469,140 @@ describe("ElevenLabs quota", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("staleWhileRevalidate returns immediately, deduplicates concurrent calls, notifies all listeners, and never loops on failure or missing key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rachel-quota-swr-"));
+    try {
+      invalidateElevenLabsQuotaCache(dir);
+      let networkCalls = 0;
+      let nowMs = 10_000;
+
+      // 1. Missing API key with SWR + onRefresh must return null and NEVER trigger a loop
+      let noKeyNotifyCalls = 0;
+      const noKeySwr = await getCachedElevenLabsQuota({
+        sharedDir: dir,
+        envKey: "",
+        staleWhileRevalidate: true,
+        onRefresh: () => {
+          noKeyNotifyCalls += 1;
+        },
+        fetchImpl: (() => {
+          networkCalls += 1;
+          return Promise.resolve(Response.json({}));
+        }) as unknown as typeof fetch,
+        now: () => nowMs,
+      });
+      expect(noKeySwr).toBeNull();
+      await Bun.sleep(20);
+      expect(networkCalls).toBe(0);
+      expect(noKeyNotifyCalls).toBe(0);
+
+      // Configure vault key
+      mkdirSync(join(dir, "vault"), { recursive: true });
+      await Bun.write(
+        join(dir, "vault", "elevenlabs.json"),
+        JSON.stringify({ api_key: "sk_swr_test" }),
+      );
+
+      const createGate = () => {
+        const { promise, resolve } = Promise.withResolvers<undefined>();
+        return { promise, open: () => resolve(undefined) };
+      };
+      let gate = createGate();
+      let shouldFail = false;
+      let usedCount = 12_000;
+      const mockFetch = (async () => {
+        networkCalls += 1;
+        await gate.promise;
+        if (shouldFail) return new Response("service unavailable", { status: 503 });
+        return Response.json({
+          tier: "creator",
+          status: "active",
+          character_count: usedCount,
+          character_limit: 100_000,
+          next_character_count_reset_unix: 1_800_000_000,
+        });
+      }) as unknown as typeof fetch;
+
+      const baseOpts = {
+        sharedDir: dir,
+        envKey: "",
+        ttlMs: 60_000,
+        fetchImpl: mockFetch,
+        now: () => nowMs,
+      };
+
+      // 2. Concurrent SWR calls deduplicate into 1 network request and notify ALL listeners
+      let listenerOneCount = 0;
+      let listenerTwoCount = 0;
+      const listenerOneDone = createGate();
+      const listenerTwoDone = createGate();
+
+      const [coldA, coldB] = await Promise.all([
+        getCachedElevenLabsQuota({
+          ...baseOpts,
+          staleWhileRevalidate: true,
+          onRefresh: () => {
+            listenerOneCount += 1;
+            listenerOneDone.open();
+            throw new Error("isolated listener error");
+          },
+        }),
+        getCachedElevenLabsQuota({
+          ...baseOpts,
+          staleWhileRevalidate: true,
+          onRefresh: () => {
+            listenerTwoCount += 1;
+            listenerTwoDone.open();
+          },
+        }),
+      ]);
+      expect(coldA).toBeNull();
+      expect(coldB).toBeNull();
+
+      gate.open();
+      await Promise.all([listenerOneDone.promise, listenerTwoDone.promise]);
+      expect(networkCalls).toBe(1);
+      expect(listenerOneCount).toBe(1);
+      expect(listenerTwoCount).toBe(1);
+
+      const warm = await getCachedElevenLabsQuota({ ...baseOpts, staleWhileRevalidate: true });
+      expect(warm?.used).toBe(12_000);
+      expect(networkCalls).toBe(1);
+
+      // 3. Expired + failing fetch returns stale immediately and commits backoff BEFORE onRefresh
+      nowMs += 61_000;
+      shouldFail = true;
+      usedCount = 25_000;
+      gate = createGate();
+
+      let failNotifications = 0;
+      const failDone = createGate();
+      const onFailRefresh = () => {
+        failNotifications += 1;
+        getCachedElevenLabsQuota({
+          ...baseOpts,
+          staleWhileRevalidate: true,
+          onRefresh: onFailRefresh,
+        }).catch(() => undefined);
+        failDone.open();
+      };
+
+      const staleRes = await getCachedElevenLabsQuota({
+        ...baseOpts,
+        staleWhileRevalidate: true,
+        onRefresh: onFailRefresh,
+      });
+      expect(staleRes?.used).toBe(12_000);
+
+      gate.open();
+      await failDone.promise;
+      await Bun.sleep(20);
+      expect(networkCalls).toBe(2);
+      expect(failNotifications).toBe(1);
+    } finally {
+      invalidateElevenLabsQuotaCache(dir);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

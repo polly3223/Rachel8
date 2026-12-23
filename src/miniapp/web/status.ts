@@ -33,6 +33,7 @@ export interface StatusControllerOptions {
   isActive: () => boolean;
   onDisclosureToggle: () => void;
   getInitData: () => string;
+  onVoiceRepliesConfirmed?: (enabled: boolean) => void;
 }
 
 export interface StatusController {
@@ -65,6 +66,7 @@ interface QuotaRowSpec {
 
 const THIRD_PARTY_MODEL_RE = /claude|gpt/i;
 const GEMINI_GROUP_RE = /gemini/i;
+const VOICE_CONFIRM_GUARD_MS = 2_500;
 
 const PILL_TONE_CLASS: Record<PillTone, string> = {
   neutral: "pill",
@@ -436,6 +438,7 @@ export function createStatusController(options: StatusControllerOptions): Status
   let serverVoiceReplies = false;
   let hasServerVoiceReplies = false;
   let voiceRepliesSaving = false;
+  let pendingVoiceConfirmation: { value: boolean; expiresAt: number } | null = null;
 
   function setVoiceRepliesError(message: string | null): void {
     if (!message) {
@@ -457,6 +460,7 @@ export function createStatusController(options: StatusControllerOptions): Status
     if (voiceRepliesSaving) return;
     const nextEnabled = voiceRepliesSwitch.getAttribute("aria-checked") !== "true";
     voiceRepliesSaving = true;
+    pendingVoiceConfirmation = null;
     setVoiceRepliesError(null);
     applyVoiceRepliesChecked(nextEnabled);
     voiceRepliesSwitch.setAttribute("aria-disabled", "true");
@@ -467,9 +471,15 @@ export function createStatusController(options: StatusControllerOptions): Status
       .then((confirmed) => {
         serverVoiceReplies = confirmed;
         hasServerVoiceReplies = true;
+        pendingVoiceConfirmation = {
+          value: confirmed,
+          expiresAt: Date.now() + VOICE_CONFIRM_GUARD_MS,
+        };
         applyVoiceRepliesChecked(confirmed);
+        options.onVoiceRepliesConfirmed?.(confirmed);
       })
       .catch((error: unknown) => {
+        pendingVoiceConfirmation = null;
         applyVoiceRepliesChecked(serverVoiceReplies);
         const message =
           error instanceof Error && error.message
@@ -485,10 +495,23 @@ export function createStatusController(options: StatusControllerOptions): Status
   });
 
   function syncVoiceRepliesToggle(voiceReplies: boolean, isLiveUpdate: boolean): boolean {
+    if (voiceRepliesSaving) {
+      serverVoiceReplies = voiceReplies;
+      hasServerVoiceReplies = true;
+      return false;
+    }
+    if (pendingVoiceConfirmation) {
+      if (
+        voiceReplies !== pendingVoiceConfirmation.value &&
+        Date.now() < pendingVoiceConfirmation.expiresAt
+      ) {
+        return false;
+      }
+      pendingVoiceConfirmation = null;
+    }
     const changed = hasServerVoiceReplies && serverVoiceReplies !== voiceReplies;
     serverVoiceReplies = voiceReplies;
     hasServerVoiceReplies = true;
-    if (voiceRepliesSaving) return false;
     const currentUi = voiceRepliesSwitch.getAttribute("aria-checked") === "true";
     applyVoiceRepliesChecked(voiceReplies);
     if (changed) setVoiceRepliesError(null);

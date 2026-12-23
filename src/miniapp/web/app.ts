@@ -1,4 +1,10 @@
 import type { HubSnapshot } from "../types.ts";
+import {
+  readCachedSnapshot,
+  removeCachedSnapshot,
+  type StorageLike,
+  writeCachedSnapshot,
+} from "./cache.ts";
 import { createCanvasController } from "./canvas.ts";
 import { byId, formatClock } from "./dom.ts";
 import { createStatusController } from "./status.ts";
@@ -58,6 +64,16 @@ const tabs: TabEntry[] = [
 
 let activeTab: TabId = "todos";
 let hasRendered = false;
+let hasLiveRender = false;
+let lastSnapshot: HubSnapshot | null = null;
+
+function getStorage(): StorageLike | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 const todos = createTodosController({
   tabButton: tabTodos,
@@ -81,6 +97,14 @@ const status = createStatusController({
   isActive: () => activeTab === "status",
   onDisclosureToggle: hapticSelection,
   getInitData: getTelegramInitData,
+  onVoiceRepliesConfirmed: (enabled) => {
+    if (!lastSnapshot) return;
+    lastSnapshot = {
+      ...lastSnapshot,
+      status: { ...lastSnapshot.status, voiceReplies: enabled },
+    };
+    writeCachedSnapshot(getStorage(), lastSnapshot);
+  },
 });
 
 initTheme(() => canvas.syncTheme());
@@ -160,20 +184,32 @@ function showBanner(message: string | null): void {
   banner.textContent = message;
 }
 
+function clearHubCaches(): void {
+  removeCachedSnapshot(getStorage());
+  canvas.clearCache();
+}
+
 function hideAllLoaders(): void {
   todos.hideLoader();
   canvas.hideLoader();
   status.hideLoader();
 }
 
-function renderSnapshot(snapshot: HubSnapshot): void {
+function renderSnapshot(snapshot: HubSnapshot, options: { fromCache?: boolean } = {}): void {
+  const fromCache = options.fromCache === true;
+  if (fromCache && hasRendered) return;
   showBanner(null);
-  const isLiveUpdate = hasRendered;
+  const isLiveUpdate = !fromCache && hasLiveRender;
   hasRendered = true;
+  lastSnapshot = snapshot;
+  if (!fromCache) {
+    hasLiveRender = true;
+    writeCachedSnapshot(getStorage(), snapshot);
+  }
   Promise.all([
     status.render(snapshot, isLiveUpdate),
     todos.render(snapshot, isLiveUpdate),
-    canvas.render(snapshot, isLiveUpdate),
+    canvas.render(snapshot, isLiveUpdate, { fromCache }),
   ])
     .then(([statusChanged, todosChanged, canvasChanged]) => {
       if (isLiveUpdate && (todosChanged || statusChanged || canvasChanged)) hapticSuccess();
@@ -185,6 +221,15 @@ function renderSnapshot(snapshot: HubSnapshot): void {
   if (syncedClock) parts.push(`Updated ${syncedClock}`);
   if (snapshot.todos.lastUpdated) parts.push(`To-Do ${snapshot.todos.lastUpdated}`);
   footerMeta.textContent = parts.join(" · ");
+}
+
+function hydrateFromCache(): void {
+  if (!getTelegramInitData()) {
+    clearHubCaches();
+    return;
+  }
+  const cached = readCachedSnapshot(getStorage());
+  if (cached) renderSnapshot(cached, { fromCache: true });
 }
 
 let streamAbort: AbortController | null = null;
@@ -264,6 +309,7 @@ async function connectStream(): Promise<void> {
   stopStream();
   const initData = getTelegramInitData();
   if (!initData) {
+    clearHubCaches();
     setConnectionState("error", "Unauthorized");
     hideAllLoaders();
     showBanner("Open Rachel Hub directly from Rachel's Telegram chat.");
@@ -298,6 +344,7 @@ async function connectStream(): Promise<void> {
 
     if (response.status === 401 || response.status === 403) {
       clearStaleTimer();
+      clearHubCaches();
       setConnectionState("error", "Access denied");
       hideAllLoaders();
       showBanner("Telegram session is invalid or expired. Reopen Rachel Hub from chat.");
@@ -355,4 +402,5 @@ window.addEventListener("online", () => {
 
 window.addEventListener("pagehide", stopStream);
 
+hydrateFromCache();
 startStream();
