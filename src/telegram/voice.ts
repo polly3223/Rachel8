@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { env } from "../config/env.ts";
-import { sendArtifact } from "./delivery.ts";
+import { getChannels } from "../lib/channels.ts";
 
 export const DEFAULT_ELEVENLABS_VOICE_ID = "cgSgspJ2msm6clMCkdW9";
 export const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_v4_turbo";
@@ -515,7 +515,13 @@ async function materializeVoiceFile(
 
 export async function speakToOwner(
   text: string,
-  options: { caption?: string; voiceId?: string; modelId?: string; speed?: number } = {},
+  options: {
+    caption?: string;
+    voiceId?: string;
+    modelId?: string;
+    speed?: number;
+    runId?: number;
+  } = {},
 ) {
   const result = await synthesizeSpeechChunks(text, {
     voiceId: options.voiceId,
@@ -535,10 +541,14 @@ export async function speakToOwner(
     ambientPath,
   );
 
-  const messageId = await sendArtifact(env.OWNER_TELEGRAM_USER_ID, deliveredPath, options.caption);
+  const receipt = await getChannels().hub.sendVoice(deliveredPath, {
+    caption: options.caption,
+    transcript: text,
+    runId: options.runId,
+  });
   invalidateElevenLabsQuotaCache(env.SHARED_FOLDER_PATH);
   return {
-    messageId,
+    ...receipt,
     path: deliveredPath,
     voiceId: result.voiceId,
     modelId: result.modelId,

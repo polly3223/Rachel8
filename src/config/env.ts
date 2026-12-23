@@ -2,6 +2,11 @@ import { resolve } from "node:path";
 
 import { z } from "zod";
 
+const optionalFlag = z
+  .string()
+  .optional()
+  .transform((value) => value?.trim().toLowerCase() === "true");
+
 export const envSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().regex(/^\d{8,}:[A-Za-z0-9_-]{35,}$/, {
     message: "Invalid format. Expected: 123456789:ABCdef... Get yours from @BotFather on Telegram",
@@ -32,6 +37,8 @@ export const envSchema = z.object({
   MINIAPP_PORT: z.coerce.number().int().min(1024).max(65535).default(4328),
   MINIAPP_BUTTON_TEXT: z.string().min(1).max(24).default("Hub"),
   MINIAPP_TODOS_PATH: z.string().optional(),
+  NATIVE_API_ENABLED: optionalFlag,
+  NATIVE_ECHO_TO_TELEGRAM: optionalFlag,
 });
 
 export type Env = z.infer<typeof envSchema>;

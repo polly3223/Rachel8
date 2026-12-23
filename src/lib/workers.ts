@@ -107,8 +107,8 @@ function parseWorkerRunBody(body: string): { requestId?: string; prompt: string 
 function enqueueWorkerFollowup(
   store: WorkStore,
   worker: Worker,
-  args: Extract<z.infer<typeof workerAction>, { action: "message" }>,
-) {
+  args: { requestId: string; message: string },
+): { id: number; state: string; duplicate?: boolean; accepted?: boolean; note?: string } {
   const existing = store.db
     .query("SELECT * FROM runs WHERE worker_id=? AND json_extract(body,'$.requestId')=?")
     .get(worker.id, args.requestId) as Work | null;
@@ -138,6 +138,16 @@ function enqueueWorkerFollowup(
     accepted: true,
     note: "Durably queued; status will show steered only after provider acknowledgement",
   };
+}
+
+/** A follow-up sent by the owner directly, with the same idempotency and limits as the chief's. */
+export function messageWorker(
+  store: WorkStore,
+  worker: Worker,
+  input: { requestId: string; message: string },
+) {
+  const args = z.object({ requestId: fields.requestId, message: fields.message }).parse(input);
+  return store.db.transaction(() => enqueueWorkerFollowup(store, worker, args)).immediate();
 }
 
 /** Starts/messages are idempotent within a named worker. Ownership comes from the caller's run. */

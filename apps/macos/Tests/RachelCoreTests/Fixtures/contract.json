@@ -1,0 +1,992 @@
+{
+  "pair": {
+    "deviceId": "0f38feb3-b574-4e5f-82c4-62ae21767c5f",
+    "accessToken": "rna_example_only",
+    "refreshToken": "rnr_example_only",
+    "accessTokenExpiresAt": 1797990286312,
+    "refreshTokenExpiresAt": 1813538686312,
+    "serverInfo": {
+      "name": "Rachel",
+      "apiVersion": 1,
+      "latestSeq": 0,
+      "maxSingleUploadBytes": 104857600,
+      "maxUploadBytes": 2147483648,
+      "chunkSize": 8388608
+    }
+  },
+  "devices": {
+    "devices": [
+      {
+        "id": "0f38feb3-b574-4e5f-82c4-62ae21767c5f",
+        "name": "Mac",
+        "platform": "macos",
+        "createdAt": 1797986686313,
+        "lastSeenAt": 1797986686313,
+        "current": true
+      }
+    ]
+  },
+  "messages": {
+    "messages": [
+      {
+        "seq": 1,
+        "id": "0f785d0c-dc8a-4225-9d46-f9f0ee8c44c8",
+        "clientMessageId": "client-message-1",
+        "role": "user",
+        "source": "native",
+        "kind": "voice",
+        "text": "Hello",
+        "attachments": [
+          {
+            "id": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+            "kind": "voice",
+            "fileName": "note.m4a",
+            "mimeType": "audio/mp4",
+            "sizeBytes": 4,
+            "durationSeconds": 1.5,
+            "transcript": null,
+            "state": "ready",
+            "url": "/v1/media/45e8f4bf-025a-4581-aae6-2b495bfc639f"
+          }
+        ],
+        "runId": 5,
+        "replyToMessageId": null,
+        "delivery": {
+          "native": {
+            "state": "sent",
+            "attempts": 1,
+            "messageId": null,
+            "error": null
+          },
+          "telegram": {
+            "state": "skipped",
+            "attempts": 0,
+            "messageId": null,
+            "error": null
+          }
+        },
+        "createdAt": 1797986686340
+      },
+      {
+        "seq": 2,
+        "id": "f62ca696-2d22-4cfe-90f8-e32edaaf96bd",
+        "clientMessageId": null,
+        "role": "assistant",
+        "source": "rachel",
+        "kind": "text",
+        "text": "**Done.** See the [report](https://example.com).",
+        "attachments": [],
+        "runId": null,
+        "replyToMessageId": null,
+        "delivery": {
+          "native": {
+            "state": "sent",
+            "attempts": 1,
+            "messageId": null,
+            "error": null
+          },
+          "telegram": {
+            "state": "sent",
+            "attempts": 1,
+            "messageId": 1001,
+            "error": null
+          }
+        },
+        "createdAt": 1797986686344
+      }
+    ],
+    "hasMore": false,
+    "latestSeq": 4
+  },
+  "sent": {
+    "message": {
+      "seq": 1,
+      "id": "0f785d0c-dc8a-4225-9d46-f9f0ee8c44c8",
+      "clientMessageId": "client-message-1",
+      "role": "user",
+      "source": "native",
+      "kind": "voice",
+      "text": "Hello",
+      "attachments": [
+        {
+          "id": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+          "kind": "voice",
+          "fileName": "note.m4a",
+          "mimeType": "audio/mp4",
+          "sizeBytes": 4,
+          "durationSeconds": 1.5,
+          "transcript": null,
+          "state": "ready",
+          "url": "/v1/media/45e8f4bf-025a-4581-aae6-2b495bfc639f"
+        }
+      ],
+      "runId": 5,
+      "replyToMessageId": null,
+      "delivery": {
+        "native": {
+          "state": "sent",
+          "attempts": 1,
+          "messageId": null,
+          "error": null
+        },
+        "telegram": {
+          "state": "skipped",
+          "attempts": 0,
+          "messageId": null,
+          "error": null
+        }
+      },
+      "createdAt": 1797986686340
+    },
+    "duplicate": false,
+    "disposition": "queued"
+  },
+  "uploadCreated": {
+    "uploadId": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+    "offset": 0,
+    "sizeBytes": 4,
+    "chunkSize": 8388608,
+    "complete": false,
+    "media": null
+  },
+  "uploadConflict": {
+    "error": "Upload offset does not match",
+    "code": "conflict",
+    "offset": 0
+  },
+  "uploadFinished": {
+    "uploadId": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+    "offset": 4,
+    "sizeBytes": 4,
+    "chunkSize": 8388608,
+    "complete": false,
+    "media": null
+  },
+  "uploadCompleted": {
+    "media": {
+      "id": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+      "kind": "voice",
+      "fileName": "note.m4a",
+      "mimeType": "audio/mp4",
+      "sizeBytes": 4,
+      "durationSeconds": 1.5,
+      "transcript": null,
+      "state": "ready",
+      "url": "/v1/media/45e8f4bf-025a-4581-aae6-2b495bfc639f"
+    }
+  },
+  "hub": {
+    "todos": {
+      "lastUpdated": "2020-01-01",
+      "openCount": 1,
+      "sections": [
+        {
+          "title": "Work",
+          "items": ["Send the proposal"]
+        }
+      ],
+      "recentDone": ["Older task"]
+    },
+    "status": {
+      "provider": "antigravity",
+      "model": "test-model",
+      "effort": "xhigh",
+      "voiceReplies": false,
+      "antigravityQuota": {
+        "groups": [
+          {
+            "name": "Models",
+            "buckets": [
+              {
+                "id": "weekly",
+                "name": "Weekly",
+                "window": "7d",
+                "remainingPercent": 62.5,
+                "resetAt": 1700000000000
+              }
+            ]
+          }
+        ],
+        "fetchedAt": 1700000000000
+      },
+      "voice": {
+        "provider": "elevenlabs",
+        "model": "eleven_v4_turbo",
+        "quota": {
+          "tier": "creator",
+          "status": "active",
+          "used": 10,
+          "limit": 100,
+          "remaining": 90,
+          "percentUsed": 10.5,
+          "nextResetAt": 1700000000000,
+          "canExtend": true
+        },
+        "fetchedAt": 1700000000000
+      },
+      "running": [
+        {
+          "id": "worker:2",
+          "kind": "worker",
+          "runId": 4,
+          "label": "writer",
+          "state": "running",
+          "activity": "Starting",
+          "createdAt": 1797986686287,
+          "startedAt": 1797986686288,
+          "workerId": 2,
+          "turns": 1,
+          "maxTurns": 8,
+          "stopped": false
+        },
+        {
+          "id": "run:1",
+          "kind": "chat",
+          "runId": 1,
+          "label": "Chat #1",
+          "state": "running",
+          "activity": "Starting",
+          "createdAt": 1797986686278,
+          "startedAt": 1797986686280,
+          "workerId": null,
+          "turns": null,
+          "maxTurns": null,
+          "stopped": false
+        },
+        {
+          "id": "run:5",
+          "kind": "chat",
+          "runId": 5,
+          "label": "Chat #5",
+          "state": "queued",
+          "activity": "Queued",
+          "createdAt": 1797986686341,
+          "startedAt": null,
+          "workerId": null,
+          "turns": null,
+          "maxTurns": null,
+          "stopped": false
+        },
+        {
+          "id": "run:3",
+          "kind": "chat",
+          "runId": 3,
+          "label": "Chat #3",
+          "state": "queued",
+          "activity": "Queued",
+          "createdAt": 1797986686286,
+          "startedAt": null,
+          "workerId": null,
+          "turns": null,
+          "maxTurns": null,
+          "stopped": false
+        }
+      ],
+      "recentRuns": [
+        {
+          "id": 2,
+          "kind": "task",
+          "key": "worker:1",
+          "state": "succeeded",
+          "activity": "succeeded",
+          "createdAt": 1797986686282,
+          "startedAt": 1797986686284,
+          "workerId": 1
+        }
+      ],
+      "tasks": [
+        {
+          "id": 1,
+          "name": "Morning brief",
+          "type": "agent",
+          "cron": "0 8 * * *",
+          "timezone": "UTC",
+          "nextRun": 1798012800000
+        }
+      ],
+      "connectors": [
+        {
+          "name": "atlassian",
+          "type": "preset",
+          "state": "setup",
+          "detail": "Preset available"
+        },
+        {
+          "name": "attio",
+          "type": "preset",
+          "state": "setup",
+          "detail": "Preset available"
+        },
+        {
+          "name": "fluso",
+          "type": "preset",
+          "state": "setup",
+          "detail": "Preset available"
+        },
+        {
+          "name": "linear",
+          "type": "preset",
+          "state": "setup",
+          "detail": "Preset available"
+        },
+        {
+          "name": "posthog",
+          "type": "preset",
+          "state": "setup",
+          "detail": "Preset available"
+        }
+      ]
+    },
+    "canvas": {
+      "title": "Roadmap",
+      "subtitle": "Draft",
+      "updatedAt": 1797986686270,
+      "sizeBytes": 16,
+      "revision": "00ed318ef37a3451"
+    },
+    "generatedAt": 1797986686367,
+    "latestSeq": 4
+  },
+  "workers": {
+    "workers": [
+      {
+        "id": 2,
+        "name": "writer",
+        "state": "running",
+        "activity": "Starting",
+        "stopped": false,
+        "turns": 1,
+        "maxTurns": 8,
+        "runId": 4,
+        "reviewState": null,
+        "heartbeatAt": 1797986686288
+      },
+      {
+        "id": 1,
+        "name": "research",
+        "state": "succeeded",
+        "activity": "succeeded",
+        "stopped": false,
+        "turns": 1,
+        "maxTurns": 8,
+        "runId": 2,
+        "reviewState": "queued",
+        "heartbeatAt": null
+      }
+    ]
+  },
+  "worker": {
+    "worker": {
+      "id": 1,
+      "name": "research",
+      "state": "succeeded",
+      "activity": "succeeded",
+      "stopped": false,
+      "turns": 1,
+      "maxTurns": 8,
+      "runId": 2,
+      "reviewState": "queued",
+      "heartbeatAt": null,
+      "prompt": "Look it up",
+      "runs": [
+        {
+          "id": 2,
+          "state": "succeeded",
+          "activity": "succeeded",
+          "requestId": "initial",
+          "instruction": "Look it up",
+          "checkpoint": null,
+          "report": "Report saved.",
+          "artifacts": [
+            {
+              "name": "result.md",
+              "path": "reports/result.md",
+              "media": {
+                "id": "3e079841-ad9c-4296-a325-202e38bdbcf6",
+                "kind": "file",
+                "fileName": "result.md",
+                "mimeType": "text/markdown",
+                "sizeBytes": 8,
+                "durationSeconds": null,
+                "transcript": null,
+                "state": "ready",
+                "url": "/v1/media/3e079841-ad9c-4296-a325-202e38bdbcf6"
+              }
+            }
+          ],
+          "createdAt": 1797986686282,
+          "startedAt": 1797986686284
+        }
+      ]
+    }
+  },
+  "todos": {
+    "todos": {
+      "etag": "7362e54ba798d86108c5b3b213c5a7c9",
+      "lastUpdated": "2020-01-01",
+      "openCount": 1,
+      "sections": [
+        {
+          "title": "Work",
+          "items": [
+            {
+              "id": "feefee7b81d1e5e73b86",
+              "text": "Send the proposal",
+              "done": false,
+              "section": "Work",
+              "subItems": [
+                {
+                  "text": "Draft it",
+                  "done": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "done": [
+        {
+          "id": "c286d5b9f347db97288d",
+          "text": "Older task",
+          "done": true,
+          "section": "Done",
+          "subItems": []
+        }
+      ]
+    }
+  },
+  "todoAdded": {
+    "item": {
+      "id": "adb16908793743fc9b67",
+      "text": "Call back",
+      "done": false,
+      "section": "Work",
+      "subItems": []
+    },
+    "todos": {
+      "etag": "30e027b9b9bf183047e123cfcfe10c74",
+      "lastUpdated": "2026-12-23",
+      "openCount": 2,
+      "sections": [
+        {
+          "title": "Work",
+          "items": [
+            {
+              "id": "feefee7b81d1e5e73b86",
+              "text": "Send the proposal",
+              "done": false,
+              "section": "Work",
+              "subItems": [
+                {
+                  "text": "Draft it",
+                  "done": true
+                }
+              ]
+            },
+            {
+              "id": "adb16908793743fc9b67",
+              "text": "Call back",
+              "done": false,
+              "section": "Work",
+              "subItems": []
+            }
+          ]
+        }
+      ],
+      "done": [
+        {
+          "id": "c286d5b9f347db97288d",
+          "text": "Older task",
+          "done": true,
+          "section": "Done",
+          "subItems": []
+        }
+      ]
+    }
+  },
+  "todoDeleted": {
+    "item": null,
+    "todos": {
+      "etag": "31d59e7a6ac04052e2013193e0d15d3b",
+      "lastUpdated": "2026-12-23",
+      "openCount": 1,
+      "sections": [
+        {
+          "title": "Work",
+          "items": [
+            {
+              "id": "adb16908793743fc9b67",
+              "text": "Call back",
+              "done": false,
+              "section": "Work",
+              "subItems": []
+            }
+          ]
+        }
+      ],
+      "done": [
+        {
+          "id": "c286d5b9f347db97288d",
+          "text": "Older task",
+          "done": true,
+          "section": "Done",
+          "subItems": []
+        }
+      ]
+    }
+  },
+  "canvas": {
+    "canvas": {
+      "title": "Roadmap",
+      "subtitle": "Draft",
+      "updatedAt": 1797986686270,
+      "sizeBytes": 16,
+      "revision": "00ed318ef37a3451"
+    },
+    "html": "<h1>Roadmap</h1>",
+    "versions": [
+      {
+        "slug": "roadmap-v1",
+        "group": "roadmap",
+        "version": 1,
+        "title": "Roadmap",
+        "subtitle": "",
+        "updatedAt": 1797986686270,
+        "sizeBytes": 16,
+        "active": true
+      }
+    ]
+  },
+  "canvasVersion": {
+    "version": {
+      "slug": "roadmap-v1",
+      "group": "roadmap",
+      "version": 1,
+      "title": "Roadmap",
+      "subtitle": "",
+      "updatedAt": 1797986686270,
+      "sizeBytes": 16,
+      "active": true
+    },
+    "html": "<h1>Roadmap</h1>"
+  },
+  "canvasActivated": {
+    "canvas": {
+      "title": "Roadmap",
+      "subtitle": "",
+      "updatedAt": 1797986686379,
+      "sizeBytes": 16,
+      "revision": "dd4b7b2f061287ef"
+    },
+    "html": "<h1>Roadmap</h1>",
+    "versions": [
+      {
+        "slug": "roadmap-v1",
+        "group": "roadmap",
+        "version": 1,
+        "title": "Roadmap",
+        "subtitle": "",
+        "updatedAt": 1797986686270,
+        "sizeBytes": 16,
+        "active": true
+      }
+    ],
+    "preservedAs": null
+  },
+  "memorySearch": {
+    "query": "launch",
+    "results": [
+      {
+        "title": "MEMORY",
+        "source": "core",
+        "path": "MEMORY.md",
+        "excerpt": "# Memory\n\n- The launch checklist is ready.\n"
+      }
+    ]
+  },
+  "memoryItems": {
+    "items": [
+      {
+        "path": "MEMORY.md",
+        "title": "MEMORY",
+        "source": "core",
+        "updatedAt": 1797986686269,
+        "sizeBytes": 43,
+        "writable": true
+      },
+      {
+        "path": "context/todos.md",
+        "title": "todos",
+        "source": "context",
+        "updatedAt": 1797986686374,
+        "sizeBytes": 86,
+        "writable": true
+      },
+      {
+        "path": "canvas/saved/roadmap-v1.html",
+        "title": "roadmap-v1",
+        "source": "canvas",
+        "updatedAt": 1797986686270,
+        "sizeBytes": 16,
+        "writable": false
+      }
+    ]
+  },
+  "memoryDocument": {
+    "path": "MEMORY.md",
+    "content": "# Memory\n\n- The launch checklist is ready.\n",
+    "etag": "537efaac9559bcd58250554211d7ff7b",
+    "writable": true,
+    "updatedAt": 1797986686269
+  },
+  "memoryConflict": {
+    "error": "This document changed since you opened it.",
+    "code": "conflict",
+    "currentEtag": "537efaac9559bcd58250554211d7ff7b"
+  },
+  "unauthorized": {
+    "error": "Sign in again to continue.",
+    "code": "unauthorized"
+  },
+  "events": {
+    "hello": {
+      "type": "hello",
+      "seq": 0,
+      "ts": 1797986686319,
+      "data": {
+        "latestSeq": 0,
+        "resync": false,
+        "serverTime": 1797986686319
+      }
+    },
+    "created": {
+      "type": "message.created",
+      "seq": 1,
+      "ts": 1797986686343,
+      "data": {
+        "message": {
+          "seq": 1,
+          "id": "0f785d0c-dc8a-4225-9d46-f9f0ee8c44c8",
+          "clientMessageId": "client-message-1",
+          "role": "user",
+          "source": "native",
+          "kind": "voice",
+          "text": "Hello",
+          "attachments": [
+            {
+              "id": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+              "kind": "voice",
+              "fileName": "note.m4a",
+              "mimeType": "audio/mp4",
+              "sizeBytes": 4,
+              "durationSeconds": 1.5,
+              "transcript": null,
+              "state": "ready",
+              "url": "/v1/media/45e8f4bf-025a-4581-aae6-2b495bfc639f"
+            }
+          ],
+          "runId": 5,
+          "replyToMessageId": null,
+          "delivery": {
+            "native": {
+              "state": "sent",
+              "attempts": 1,
+              "messageId": null,
+              "error": null
+            },
+            "telegram": {
+              "state": "skipped",
+              "attempts": 0,
+              "messageId": null,
+              "error": null
+            }
+          },
+          "createdAt": 1797986686340
+        }
+      }
+    },
+    "updated": {
+      "type": "message.updated",
+      "seq": 4,
+      "ts": 1797986686352,
+      "data": {
+        "message": {
+          "seq": 1,
+          "id": "0f785d0c-dc8a-4225-9d46-f9f0ee8c44c8",
+          "clientMessageId": "client-message-1",
+          "role": "user",
+          "source": "native",
+          "kind": "voice",
+          "text": "Hello",
+          "attachments": [
+            {
+              "id": "45e8f4bf-025a-4581-aae6-2b495bfc639f",
+              "kind": "voice",
+              "fileName": "note.m4a",
+              "mimeType": "audio/mp4",
+              "sizeBytes": 4,
+              "durationSeconds": 1.5,
+              "transcript": null,
+              "state": "ready",
+              "url": "/v1/media/45e8f4bf-025a-4581-aae6-2b495bfc639f"
+            }
+          ],
+          "runId": 5,
+          "replyToMessageId": null,
+          "delivery": {
+            "native": {
+              "state": "sent",
+              "attempts": 1,
+              "messageId": null,
+              "error": null
+            },
+            "telegram": {
+              "state": "skipped",
+              "attempts": 0,
+              "messageId": null,
+              "error": null
+            }
+          },
+          "createdAt": 1797986686340
+        }
+      }
+    },
+    "activity": {
+      "type": "activity.updated",
+      "seq": 0,
+      "ts": 1797986686319,
+      "data": {
+        "running": [
+          {
+            "id": "worker:2",
+            "kind": "worker",
+            "runId": 4,
+            "label": "writer",
+            "state": "running",
+            "activity": "Starting",
+            "createdAt": 1797986686287,
+            "startedAt": 1797986686288,
+            "workerId": 2,
+            "turns": 1,
+            "maxTurns": 8,
+            "stopped": false
+          },
+          {
+            "id": "run:1",
+            "kind": "chat",
+            "runId": 1,
+            "label": "Chat #1",
+            "state": "running",
+            "activity": "Starting",
+            "createdAt": 1797986686278,
+            "startedAt": 1797986686280,
+            "workerId": null,
+            "turns": null,
+            "maxTurns": null,
+            "stopped": false
+          },
+          {
+            "id": "run:3",
+            "kind": "chat",
+            "runId": 3,
+            "label": "Chat #3",
+            "state": "queued",
+            "activity": "Queued",
+            "createdAt": 1797986686286,
+            "startedAt": null,
+            "workerId": null,
+            "turns": null,
+            "maxTurns": null,
+            "stopped": false
+          }
+        ]
+      }
+    },
+    "hub": {
+      "type": "hub.updated",
+      "seq": 0,
+      "ts": 1797986686327,
+      "data": {
+        "hub": {
+          "todos": {
+            "lastUpdated": "2020-01-01",
+            "openCount": 1,
+            "sections": [
+              {
+                "title": "Work",
+                "items": ["Send the proposal"]
+              }
+            ],
+            "recentDone": ["Older task"]
+          },
+          "status": {
+            "provider": "antigravity",
+            "model": "test-model",
+            "effort": "xhigh",
+            "voiceReplies": false,
+            "antigravityQuota": {
+              "groups": [
+                {
+                  "name": "Models",
+                  "buckets": [
+                    {
+                      "id": "weekly",
+                      "name": "Weekly",
+                      "window": "7d",
+                      "remainingPercent": 62.5,
+                      "resetAt": 1700000000000
+                    }
+                  ]
+                }
+              ],
+              "fetchedAt": 1700000000000
+            },
+            "voice": {
+              "provider": "elevenlabs",
+              "model": "eleven_v4_turbo",
+              "quota": {
+                "tier": "creator",
+                "status": "active",
+                "used": 10,
+                "limit": 100,
+                "remaining": 90,
+                "percentUsed": 10.5,
+                "nextResetAt": 1700000000000,
+                "canExtend": true
+              },
+              "fetchedAt": 1700000000000
+            },
+            "running": [
+              {
+                "id": "worker:2",
+                "kind": "worker",
+                "runId": 4,
+                "label": "writer",
+                "state": "running",
+                "activity": "Starting",
+                "createdAt": 1797986686287,
+                "startedAt": 1797986686288,
+                "workerId": 2,
+                "turns": 1,
+                "maxTurns": 8,
+                "stopped": false
+              },
+              {
+                "id": "run:1",
+                "kind": "chat",
+                "runId": 1,
+                "label": "Chat #1",
+                "state": "running",
+                "activity": "Starting",
+                "createdAt": 1797986686278,
+                "startedAt": 1797986686280,
+                "workerId": null,
+                "turns": null,
+                "maxTurns": null,
+                "stopped": false
+              },
+              {
+                "id": "run:3",
+                "kind": "chat",
+                "runId": 3,
+                "label": "Chat #3",
+                "state": "queued",
+                "activity": "Queued",
+                "createdAt": 1797986686286,
+                "startedAt": null,
+                "workerId": null,
+                "turns": null,
+                "maxTurns": null,
+                "stopped": false
+              }
+            ],
+            "recentRuns": [
+              {
+                "id": 2,
+                "kind": "task",
+                "key": "worker:1",
+                "state": "succeeded",
+                "activity": "succeeded",
+                "createdAt": 1797986686282,
+                "startedAt": 1797986686284,
+                "workerId": 1
+              }
+            ],
+            "tasks": [
+              {
+                "id": 1,
+                "name": "Morning brief",
+                "type": "agent",
+                "cron": "0 8 * * *",
+                "timezone": "UTC",
+                "nextRun": 1798012800000
+              }
+            ],
+            "connectors": [
+              {
+                "name": "atlassian",
+                "type": "preset",
+                "state": "setup",
+                "detail": "Preset available"
+              },
+              {
+                "name": "attio",
+                "type": "preset",
+                "state": "setup",
+                "detail": "Preset available"
+              },
+              {
+                "name": "fluso",
+                "type": "preset",
+                "state": "setup",
+                "detail": "Preset available"
+              },
+              {
+                "name": "linear",
+                "type": "preset",
+                "state": "setup",
+                "detail": "Preset available"
+              },
+              {
+                "name": "posthog",
+                "type": "preset",
+                "state": "setup",
+                "detail": "Preset available"
+              }
+            ]
+          },
+          "canvas": {
+            "title": "Roadmap",
+            "subtitle": "Draft",
+            "updatedAt": 1797986686270,
+            "sizeBytes": 16,
+            "revision": "00ed318ef37a3451"
+          },
+          "generatedAt": 1797986686327
+        }
+      }
+    },
+    "canvas": {
+      "type": "canvas.updated",
+      "seq": 4,
+      "ts": 1797986686381,
+      "data": {
+        "canvas": {
+          "title": "Roadmap",
+          "subtitle": "",
+          "updatedAt": 1797986686379,
+          "sizeBytes": 16,
+          "revision": "dd4b7b2f061287ef"
+        }
+      }
+    },
+    "pong": {
+      "type": "pong",
+      "seq": 4,
+      "ts": 1797986686357,
+      "data": {
+        "id": "p1"
+      }
+    }
+  }
+}

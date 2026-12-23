@@ -446,6 +446,19 @@ function buildRunningItems(
   );
 }
 
+/** Active chat turns, workers and scheduled runs, cheap enough to poll for live activity. */
+export function readRunningItems(store: WorkStore, ownerId: number): RunningItem[] {
+  const activeRows = store.db
+    .query(
+      "SELECT r.id, r.kind, r.key, r.state, r.activity, r.created_at, r.started_at, r.worker_id, t.name AS task_name FROM runs r LEFT JOIN tasks t ON t.id = r.task_id WHERE r.state IN ('running','queued','steering','pending_message') ORDER BY r.id DESC LIMIT 24",
+    )
+    .all() as RawActiveRunRow[];
+  const activeWorkers = (workerBoard(store, String(ownerId)) as RawWorkerRow[]).filter((worker) =>
+    ACTIVE_STATES.has(worker.state),
+  );
+  return buildRunningItems(store, activeRows, activeWorkers);
+}
+
 function resolveAntigravityQuota(
   options: SnapshotOptions,
 ): Promise<AntigravityQuotaSnapshot | null> {
@@ -501,21 +514,13 @@ export async function getHubSnapshot(
       readCanvas(options.sharedDir),
     ]);
 
-  const activeRows = options.store.db
-    .query(
-      "SELECT r.id, r.kind, r.key, r.state, r.activity, r.created_at, r.started_at, r.worker_id, t.name AS task_name FROM runs r LEFT JOIN tasks t ON t.id = r.task_id WHERE r.state IN ('running','queued','steering','pending_message') ORDER BY r.id DESC LIMIT 24",
-    )
-    .all() as RawActiveRunRow[];
-
   const recentRows = options.store.db
     .query(
       "SELECT id, kind, key, state, activity, created_at, started_at, worker_id FROM runs WHERE state NOT IN ('running','queued','steering','pending_message') ORDER BY id DESC LIMIT 8",
     )
     .all() as RawRunRow[];
 
-  const allWorkers = workerBoard(options.store, String(options.ownerId)) as RawWorkerRow[];
-  const activeWorkers = allWorkers.filter((worker) => ACTIVE_STATES.has(worker.state));
-  const running = buildRunningItems(options.store, activeRows, activeWorkers);
+  const running = readRunningItems(options.store, options.ownerId);
 
   const taskRows = options.store.db
     .query(

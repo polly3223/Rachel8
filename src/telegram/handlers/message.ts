@@ -3,21 +3,22 @@ import type { Message } from "grammy/types";
 import { steerConversation } from "../../ai/index.ts";
 import { getStore } from "../../ai/session-store.ts";
 import type { Input } from "../../ai/turn.ts";
+import { logger } from "../../lib/logger.ts";
 import { redactRecord } from "../../lib/memory.ts";
 import type { BotContext } from "../bot.ts";
-import { telegram } from "../delivery.ts";
-import { downloadTelegramFile } from "./file.ts";
+import {
+  classifyFile,
+  type ExtractedMedia,
+  extractMessageMedia,
+  messageText,
+} from "../media-extract.ts";
+import { mirrorTelegramMessage, resolveTelegramMedia } from "../mirror.ts";
 import { transcribeAudio } from "./transcribe.ts";
 
 export const NATIVE_AUDIO_MAX_SECONDS = 600;
 export const NATIVE_VIDEO_MAX_SECONDS = 300;
 export const NATIVE_MEDIA_MAX_BYTES = 15 * 1024 * 1024;
 
-const DOC_IMAGE_RE = /\.(png|jpe?g|webp)$/i;
-const DOC_AUDIO_RE = /\.(ogg|opus|mp3|m4a|wav|aac|flac)$/i;
-const AUDIO_MIME_RE = /^audio\//i;
-const DOC_VIDEO_RE = /\.(mp4|mov|webm|m4v)$/i;
-const VIDEO_MIME_RE = /^video\//i;
 const STEER_INACTIVE_RE = /no active turn|not in progress|expected turn|turn.*mismatch/i;
 
 export function useNativeMedia(
@@ -45,29 +46,43 @@ export interface BuildInputDeps {
   fileSize?: (filePath: string) => Promise<number | undefined>;
 }
 
+export interface NativeFile {
+  path: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSeconds?: number;
+}
+
+export interface NativeQuote {
+  label: string;
+  text: string;
+  sentAt: number;
+  files: NativeFile[];
+}
+
+export interface NativeIncoming {
+  id: string;
+  text: string;
+  sentAt: number;
+  files: NativeFile[];
+  quoted?: NativeQuote;
+}
+
 export interface Incoming {
   messages: Message[];
+  native?: NativeIncoming[];
   album?: string;
   resumeOf?: number;
   refresh?: boolean;
 }
 
-interface ExtractedMedia {
-  media: {
-    file_id: string;
-    file_name?: string;
-    mime_type?: string;
-    duration?: number;
-    file_size?: number;
-  };
-  name: string;
-  image: boolean;
-  audio: boolean;
-  video: boolean;
-  stickerNote?: string;
-}
-
 const ephemeral = new Map<number, Incoming>();
+
+/** Keep the unredacted original in memory only, for the one turn that needs it. */
+export function rememberIncoming(id: number, incoming: Incoming): void {
+  ephemeral.set(id, incoming);
+}
 
 export function releaseIncoming(id: number): void {
   ephemeral.delete(id);
@@ -89,84 +104,6 @@ export function messageTime(seconds: number): string {
     hour12: false,
   }).format(date);
   return parts.replace(", ", " ");
-}
-
-export function messageText(message: Message): string {
-  return (
-    message.text ??
-    message.caption ??
-    (message.rich_message ? JSON.stringify(message.rich_message) : "")
-  );
-}
-
-function extractPhotoOrDocument(message: Message): ExtractedMedia | null {
-  if (message.photo) {
-    const largest = message.photo.at(-1);
-    return largest
-      ? { media: largest, name: "photo.jpg", image: true, audio: false, video: false }
-      : null;
-  }
-  if (!message.document) return null;
-  const media = message.document;
-  const name = media.file_name ?? "file";
-  const mime = media.mime_type ?? "";
-  return {
-    media,
-    name,
-    image: DOC_IMAGE_RE.test(name),
-    audio: DOC_AUDIO_RE.test(name) || AUDIO_MIME_RE.test(mime),
-    video: DOC_VIDEO_RE.test(name) || VIDEO_MIME_RE.test(mime),
-  };
-}
-
-function extractStickerMedia(message: Message): ExtractedMedia | null {
-  if (!message.sticker) return null;
-  const name = message.sticker.is_animated
-    ? "sticker.tgs"
-    : message.sticker.is_video
-      ? "sticker.webm"
-      : "sticker.webp";
-  return {
-    media: message.sticker,
-    name,
-    image: name.endsWith("webp"),
-    audio: false,
-    video: false,
-    stickerNote: `Sticker: ${message.sticker.emoji ?? ""}`,
-  };
-}
-
-function extractMessageMedia(message: Message): ExtractedMedia | null {
-  const photoOrDoc = extractPhotoOrDocument(message);
-  if (photoOrDoc) return photoOrDoc;
-  if (message.voice) {
-    return { media: message.voice, name: "voice.ogg", image: false, audio: true, video: false };
-  }
-  if (message.audio) {
-    return {
-      media: message.audio,
-      name: message.audio.file_name ?? "audio.mp3",
-      image: false,
-      audio: true,
-      video: false,
-    };
-  }
-  const video = message.video ?? message.video_note ?? message.animation;
-  if (video) {
-    const fallbackName = message.video_note
-      ? "video-note.mp4"
-      : message.animation
-        ? "animation.mp4"
-        : "video.mp4";
-    return {
-      media: video,
-      name: ("file_name" in video ? video.file_name : undefined) ?? fallbackName,
-      image: false,
-      audio: false,
-      video: true,
-    };
-  }
-  return extractStickerMedia(message);
 }
 
 async function describeAudioAttachment(params: {
@@ -239,7 +176,7 @@ export async function buildInput(
   const download =
     deps.download ??
     ((fileId: string, name: string, abort?: AbortSignal) =>
-      downloadTelegramFile({ api: telegram }, fileId, name, abort));
+      resolveTelegramMedia(fileId, name, abort));
   const transcribe = deps.transcribe ?? transcribeAudio;
   const fileSize =
     deps.fileSize ??
@@ -275,7 +212,43 @@ export async function buildInput(
     if ("poll" in message) texts.push(`Poll: ${JSON.stringify(message.poll)}`);
   }
 
+  async function readNativeFiles(files: NativeFile[]): Promise<void> {
+    for (const file of files) {
+      const media = {
+        file_id: file.path,
+        duration: file.durationSeconds,
+        file_size: file.sizeBytes,
+      };
+      await appendMediaAttachment({
+        extracted: { media, name: file.name, ...classifyFile(file.name, file.mimeType) },
+        visited,
+        texts,
+        images,
+        download: () => Promise.resolve(file.path),
+        transcribe,
+        fileSize,
+        signal,
+      });
+    }
+  }
+
+  async function readNative(message: NativeIncoming): Promise<void> {
+    signal?.throwIfAborted();
+    texts.push(
+      `${messageTime(message.sentAt / 1000)} [Native message ${message.id}] ${message.text}`,
+    );
+    if (message.quoted) {
+      const { label, sentAt, text, files } = message.quoted;
+      texts.push(
+        `Quoted message (context): ${messageTime(sentAt / 1000)} [Native message ${label}] ${text}`,
+      );
+      await readNativeFiles(files);
+    }
+    await readNativeFiles(message.files);
+  }
+
   for (const message of incoming.messages) await read(message);
+  for (const message of incoming.native ?? []) await readNative(message);
   return { text: texts.join("\n\n"), images };
 }
 
@@ -307,7 +280,34 @@ function persistIncomingUpdate(
   store.db.run("UPDATE runs SET body=?,created_at=? WHERE id=?", [redacted, dueAt, result.id]);
   store.db.run("INSERT INTO telegram_updates(id,run_id) VALUES(?,?)", [updateId, result.id]);
   if (raw !== redacted) ephemeral.set(result.id, body);
+  mirrorTelegramMessage(message, chatId, result.id);
   return album ? null : { ...result, body: redacted };
+}
+
+/** Try to steer the live turn with an already persisted message; otherwise leave it queued. */
+export function steerOrQueue(runId: number, chatId: number, text: string): Promise<void> {
+  const store = getStore();
+  // Native steering has its own acknowledgement; ambiguous interruptions are never replayed.
+  store.db.run("UPDATE runs SET state='steering' WHERE id=?", [runId]);
+  return steerConversation(chatId, { text }).then(
+    (steered) => {
+      store.db.run("UPDATE runs SET state=?,delivered=? WHERE id=? AND state='steering'", [
+        steered ? "steered" : "queued",
+        steered ? -1 : 0,
+        runId,
+      ]);
+      if (steered) ephemeral.delete(runId);
+    },
+    (error) => {
+      if (store.get(runId)?.state !== "steering") return;
+      if (STEER_INACTIVE_RE.test(String(error)))
+        store.db.run("UPDATE runs SET state='queued' WHERE id=?", [runId]);
+      else
+        store.finish(runId, "interrupted", {
+          text: `I couldn't confirm delivery of the follow-up (#${runId}). Use /status before resuming it.`,
+        });
+    },
+  );
 }
 
 /** Persist before returning to grammY, so its polling loop can immediately accept controls. */
@@ -320,27 +320,7 @@ export function acceptMessage(ctx: BotContext): void {
     .transaction(() => persistIncomingUpdate(store, chatId, ctx.update.update_id, message))
     .immediate();
   if (!(run && message.text) || message.reply_to_message) return;
-  // Native steering has its own acknowledgement; ambiguous interruptions are never replayed.
-  store.db.run("UPDATE runs SET state='steering' WHERE id=?", [run.id]);
-  steerConversation(chatId, {
-    text: `${messageTime(message.date)} ${message.text}`,
-  }).then(
-    (steered) => {
-      store.db.run("UPDATE runs SET state=?,delivered=? WHERE id=? AND state='steering'", [
-        steered ? "steered" : "queued",
-        steered ? -1 : 0,
-        run.id,
-      ]);
-      if (steered) ephemeral.delete(run.id);
-    },
-    (error) => {
-      if (store.get(run.id)?.state !== "steering") return;
-      if (STEER_INACTIVE_RE.test(String(error)))
-        store.db.run("UPDATE runs SET state='queued' WHERE id=?", [run.id]);
-      else
-        store.finish(run.id, "interrupted", {
-          text: `I couldn't confirm delivery of the follow-up (#${run.id}). Use /status before resuming it.`,
-        });
-    },
+  steerOrQueue(run.id, chatId, `${messageTime(message.date)} ${message.text}`).catch((error) =>
+    logger.error("Follow-up steering failed", { runId: run.id, error: String(error) }),
   );
 }

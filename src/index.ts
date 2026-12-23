@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 
-import { env } from "./config/env.ts";
+import { getChannels } from "./lib/channels.ts";
 import { logger } from "./lib/logger.ts";
 import { setLoginNotifier, shutdownLoginSession } from "./lib/login-session.ts";
 import { shutdownMcpHub } from "./lib/mcp-hub.ts";
@@ -9,7 +9,6 @@ import { shutdownRuntime, startRuntime } from "./lib/runtime.ts";
 import { shutdownMiniApp, startMiniApp } from "./miniapp/index.ts";
 import { bot } from "./telegram/bot.ts";
 import { BOT_COMMANDS } from "./telegram/commands.ts";
-import { sendChunks } from "./telegram/delivery.ts";
 
 if (existsSync("/.dockerenv") || Bun.env["RACHEL_CLOUD"] === "true")
   throw new Error("Rachel8 polling requires a standalone host and its own Telegram bot.");
@@ -18,7 +17,13 @@ await bot.init();
 await bot.api
   .setMyCommands([...BOT_COMMANDS])
   .catch(() => logger.warn("Could not sync Telegram command menu"));
-const notify = (text: string) => sendChunks(env.OWNER_TELEGRAM_USER_ID, text, false);
+const notify = async (text: string) => {
+  await getChannels().hub.sendMessage(text, {
+    kind: "notice",
+    source: "system",
+    markdown: false,
+  });
+};
 setLoginNotifier(notify);
 startRuntime();
 await startMiniApp(bot.api).catch((error) =>

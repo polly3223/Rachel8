@@ -6,6 +6,7 @@
     "dev": "bun --watch run src/index.ts",
     "restart:delayed": "bun run scripts/restart.ts",
     "effort": "bun run scripts/effort.ts",
+    "pair": "bun run scripts/pair.ts",
     "test": "bun test",
     "schedule": "bun run scripts/schedule.ts",
     "workers": "bun run scripts/workers.ts",

@@ -23,6 +23,10 @@ export interface WorkerHooks {
   send: (item: Delivery) => Promise<number>;
   owner: number;
   steer?: (key: string, text: string) => Promise<boolean>;
+  /** Native channel: publishes a saved result independently of Telegram delivery. */
+  publish?: (run: Work) => Promise<void>;
+  onSent?: (run: Work, part: { index: number; textParts: number; receipt: number }) => void;
+  onSendFailed?: (run: Work, error: unknown) => void;
 }
 
 /** Execution and delivery have independent lifecycles. A send retry cannot rerun a tool. */
@@ -34,6 +38,7 @@ export class WorkRunner {
   private delivering = false;
   private stopped = false;
   private messaging = false;
+  private publishing = false;
 
   constructor(store: WorkStore, hooks: WorkerHooks) {
     this.store = store;
@@ -69,7 +74,47 @@ export class WorkRunner {
       .catch((error) =>
         logger.error("Cannot persist work result", { runId: run.id, error: String(error) }),
       )
-      .finally(() => this.active.delete(run.id));
+      .finally(() => {
+        this.active.delete(run.id);
+        this.publishNow();
+      });
+  }
+
+  private publishNow(): void {
+    this.publish().catch((error) =>
+      logger.error("Native publication tick failed", { error: String(error) }),
+    );
+  }
+
+  /** Native delivery loop. It shares no state, ordering or backoff with the Telegram loop. */
+  async publish(): Promise<void> {
+    const { publish } = this.hooks;
+    if (!publish || this.publishing) return;
+    this.publishing = true;
+    try {
+      for (
+        let batch = this.store.pendingPublication();
+        batch.length;
+        batch = this.store.pendingPublication()
+      ) {
+        for (const run of batch) await this.publishRun(run, publish);
+      }
+    } finally {
+      this.publishing = false;
+    }
+  }
+
+  private async publishRun(run: Work, publish: (run: Work) => Promise<void>): Promise<void> {
+    try {
+      await publish(run);
+      this.store.db.run("UPDATE runs SET native_delivered=-1 WHERE id=?", [run.id]);
+    } catch (error) {
+      logger.warn("Native publication failed", { runId: run.id, error: String(error) });
+      this.store.db.run(
+        "UPDATE runs SET native_attempts=native_attempts+1,native_next=? WHERE id=?",
+        [Date.now() + Math.min(300_000, 5000 * 2 ** run.native_attempts), run.id],
+      );
+    }
   }
 
   private fillKindSlots(kind: "telegram" | "task"): void {
@@ -100,10 +145,20 @@ export class WorkRunner {
     // Reserve foreground capacity even while two unrelated background jobs are running.
     this.fillKindSlots("telegram");
     this.fillKindSlots("task");
+    this.publishNow();
     if (!this.delivering) {
       this.deliver().catch((error) =>
         logger.error("Delivery tick failed", { error: String(error) }),
       );
+    }
+  }
+
+  /** Cross-channel bookkeeping must never look like a failed (and therefore repeated) send. */
+  private observe(record: () => void): void {
+    try {
+      record();
+    } catch (error) {
+      logger.warn("Delivery state mirror failed", { error: String(error) });
     }
   }
 
@@ -118,6 +173,7 @@ export class WorkRunner {
             : []),
           ...(output.artifacts ?? []).map((path) => ({ chat, path })),
         ];
+    const textParts = items.filter((item) => item.path === undefined).length;
     if (!run.delivery) {
       this.store.db.run("UPDATE runs SET delivery=? WHERE id=?", [JSON.stringify(items), run.id]);
     }
@@ -133,6 +189,7 @@ export class WorkRunner {
         ]);
         this.store.db.run("UPDATE runs SET delivered=? WHERE id=?", [i + 1, run.id]);
       })();
+      this.observe(() => this.hooks.onSent?.(run, { index: i, textParts, receipt }));
     }
     this.store.db.run("UPDATE runs SET delivered=-1,delivery_error=NULL WHERE id=?", [run.id]);
   }
@@ -162,6 +219,7 @@ export class WorkRunner {
               run.id,
             ],
           );
+          this.observe(() => this.hooks.onSendFailed?.(run, error));
         }
       }
     } finally {
@@ -188,7 +246,10 @@ export class WorkRunner {
     for (const abort of this.active.values()) abort.abort();
     // Leave the database open until provider callbacks settle; unclean exit is recovered on startup.
     const deadline = Date.now() + 8000;
-    while ((this.active.size || this.delivering || this.messaging) && Date.now() < deadline)
+    while (
+      (this.active.size || this.delivering || this.messaging || this.publishing) &&
+      Date.now() < deadline
+    )
       await Bun.sleep(50);
   }
 }

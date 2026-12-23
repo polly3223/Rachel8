@@ -34,7 +34,7 @@ const MAX_EXCERPT_CHARS = 1200;
 const DRAFTING_INTENT =
   /\b(?:bozza|scrivi|rispondi|whatsapp|email|mail|slack|draft|messaggio|risposta|reply)\b/i;
 const CREDENTIAL_TOKEN_RE =
-  /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|fluso_[A-Za-z0-9_-]{16,}|\d{8,}:[A-Za-z0-9_-]{35,})\b/g;
+  /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|fluso_[A-Za-z0-9_-]{16,}|rn[ar]_[A-Za-z0-9_-]{32,}|\d{8,}:[A-Za-z0-9_-]{35,})\b/g;
 const CREDENTIAL_KV_RE =
   /((?:api[_ -]?key|password|secret|access[_ -]?token|authorization)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const FTS_ERROR_RE =
@@ -47,7 +47,7 @@ const LINE_SPLIT_RE = /\r?\n/;
 const ATTACHMENT_META_LINE_RE =
   /^\s*(?:Attachment saved at:|Native (?:audio|video) attachment\b|Video attachment\b|Photo saved at:|Document saved at:|File saved at:|Automatic transcription failed;)/i;
 const TELEGRAM_HEADER_RE =
-  /^\s*(?:Quoted message \(context\):\s*)?\d{2}\/\d{2}\s+\d{2}:\d{2}\s+[^[]*\[Telegram message \d+\]\s*/i;
+  /^\s*(?:Quoted message \(context\):\s*)?\d{2}\/\d{2}\s+\d{2}:\d{2}\s+[^[]*\[(?:Telegram message \d+|Native message [\w-]+)\]\s*/i;
 const AUDIO_TRANSCRIPT_PREFIX_RE = /^\s*Audio transcript(?:\s*\([^)]*\))?:\s*/i;
 const URL_RE = /https?:\/\/\S+/gi;
 const UNIX_PATH_RE = /(^|[\s(["'])(?:\/[A-Za-z0-9._-]+){2,}/g;
@@ -245,7 +245,7 @@ export async function buildCoreMemoryUpdateBlock(): Promise<string> {
   ]
     .filter(Boolean)
     .join("\n\n");
-  return `[Core memory updated — refreshed MEMORY.md and active topic list]\n${body}`;
+  return `[Core memory updated \u2014 refreshed MEMORY.md and active topic list]\n${body}`;
 }
 
 interface DiskMemoryFile {
@@ -445,7 +445,7 @@ function toFtsTerm(token: string): string {
   return token.length >= 5 && !DIGITS_ONLY_RE.test(token) ? `"${token}"*` : `"${token}"`;
 }
 
-function buildAnchoredExcerpt(
+export function buildAnchoredExcerpt(
   topic: string,
   body: string,
   tokens: string[],

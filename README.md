@@ -12,6 +12,7 @@ A self-hosted personal AI assistant on Telegram, built on [Bun](https://bun.sh) 
 - **Local MCP Hub:** Connect Streamable HTTP MCP servers with Dynamic Client Registration OAuth (Linear, Atlassian, Attio, PostHog, or custom HTTPS endpoints) and Fluso Cloud apps (Gmail, Slack, Google Workspace) once in an encrypted-permission vault (`0600`) and expose them to Antigravity via a local Unix-socket bridge.
 - **Telegram Rich Messages and voice:** Native rich Markdown delivery up to 32,768 characters with paragraph-aware chunking and single-receipt fallback, album grouping, quoted reply context, live mid-turn steering, Groq/OpenAI speech-to-text fallback for long audio, and optional ElevenLabs Opus OGG voice notes (`rachel_speak`).
 - **Optional Telegram Mini App Hub:** Opt-in read-only live dashboard (`MINIAPP_URL`) served on loopback by `Bun.serve`, authenticated via HMAC-SHA256 `X-Telegram-Init-Data` + `OWNER_TELEGRAM_USER_ID`, with live SSE updates (`fs.watch`) across `To-Do`, `Status` (Antigravity engine & 5-hour/Weekly quotas, ElevenLabs quota, runs, workers, schedules, connectors), and a sandboxed `Canvas` tab (`rachel-memory/canvas/current.html`).
+- **Native desktop app and API:** Opt-in versioned `/v1` REST + WebSocket API (`NATIVE_API_ENABLED=true`) with one-time device pairing, rotating device tokens, gapless `afterSeq` sync, resumable uploads, and a SwiftUI macOS app in `apps/macos/`. Every reply, milestone, voice note, and artifact fans out to Telegram and the app in parallel, with independent delivery state and retries.
 
 ## Quick Start
 
@@ -76,6 +77,17 @@ systemctl --user enable --now rachel8
 systemctl --user status rachel8
 ```
 
+## Native macOS App
+
+The app and Telegram share one continuous conversation: write from either one, and every reply reaches both.
+
+1. Set `NATIVE_API_ENABLED=true` in `.env` and restart Rachel8. The API shares the loopback server on `MINIAPP_PORT` (default `4328`); no Mini App URL is needed.
+2. Expose that port over HTTPS with a reverse proxy or tunnel that supports WebSockets.
+3. On the Mac, build and install the app: `cd apps/macos && ./install.sh` (details in [`apps/macos/HANDOFF-MAC.md`](apps/macos/HANDOFF-MAC.md)).
+4. Run `bun run pair` on the server and enter the code in the app within 10 minutes.
+
+`bun run pair --list` shows paired devices and `bun run pair --revoke <deviceId>` disconnects one. Only token hashes are stored.
+
 ## Telegram Controls
 
 | Command                                  | Purpose                                                                                             |
@@ -121,20 +133,25 @@ Rachel8/
 │   │   ├── mcp-store.ts        # Mode-0600 symlink-safe vault storage
 │   │   ├── connector-session.ts# Telegram connector onboarding flows
 │   │   ├── login-session.ts    # Remote Antigravity CLI login manager
-│   │   ├── runtime.ts          # Wiring between WorkRunner, AI engine, and Telegram delivery
+│   │   ├── runtime.ts          # Wiring between WorkRunner, AI engine, and delivery channels
+│   │   ├── delivery-hub.ts     # Parallel Telegram + native fan-out with per-channel retries
+│   │   ├── timeline.ts         # Durable message timeline and ordered event log
+│   │   ├── media-store.ts      # Opaque-id media, resumable uploads, playback renditions
 │   │   └── reasoning-effort.ts # Persisted Antigravity reasoning effort (`antigravity-settings.json`)
 │   ├── miniapp/
 │   │   ├── server.ts           # Loopback Bun.serve HTTP + SSE server with fs.watch
 │   │   ├── auth.ts             # Telegram WebApp HMAC-SHA256 initData verifier
 │   │   ├── data.ts             # Live snapshot aggregator (To-Do, Status, Quotas & Canvas)
 │   │   └── web/                # Vanilla TypeScript Mini App client (bundled via Bun.build)
+│   ├── native/                 # /v1 API: device auth, chat, media, to-dos, canvas, memory, WebSocket
 │   └── telegram/
 │       ├── bot.ts              # grammY bot commands and owner-only middleware
 │       ├── delivery.ts         # Rich Markdown + artifact delivery with fallback
 │       ├── message-chunks.ts   # Surrogate-safe paragraph-aware chunker
 │       ├── voice.ts            # ElevenLabs TTS + ffmpeg Opus mixing + quota cache
 │       └── handlers/           # Intake persistence, media download, STT, commands
-├── scripts/                    # CLI helpers (schedule, workers, effort, restart, MCP bridges)
+├── apps/macos/                 # Native SwiftUI app and shared RachelCore Swift package
+├── scripts/                    # CLI helpers (schedule, workers, effort, pair, restart, MCP bridges)
 ├── skills/                     # Local extensible skills (docx, pdf, pptx, xlsx, browser, etc.)
 ├── bunfig.toml                 # Native Bun 1.5 formatter, strict type-aware linter, and test config
 ├── tsconfig.json               # Strict TypeScript configuration checked by `bun check`
@@ -163,6 +180,7 @@ Operational CLIs:
 bun run effort get
 bun run effort set xhigh
 bun run schedule list
+bun run pair
 bun run restart:delayed
 ```
 

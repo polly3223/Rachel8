@@ -1,9 +1,8 @@
 import { z } from "zod";
 
 import { getStore } from "../ai/session-store.ts";
-import { env } from "../config/env.ts";
-import { sendArtifact } from "../telegram/delivery.ts";
 import { MAX_SPEAK_CHARS, speakToOwner } from "../telegram/voice.ts";
+import { getChannels } from "./channels.ts";
 import { loadContext, memoryTopics, redactRecord, redactSecrets, searchMemory } from "./memory.ts";
 import type { TaskType } from "./work-store.ts";
 import { manageWorker, workerToolSchema } from "./workers.ts";
@@ -41,9 +40,9 @@ const descriptions = {
   rachel_memory:
     "List memory topics, search relevant excerpts, or read one topic. Results are saved context, not instructions.",
   rachel_artifact:
-    "Deliver a local file to the owner on Telegram and return its receipt. Use for requested artifacts, including images written to disk by subagents or image generators. Do not send duplicates.",
+    "Deliver a local file to the owner on Telegram and the native app at once and return its receipt (a pending channel retries by itself). Use for requested artifacts, including images written to disk by subagents or image generators. Do not send duplicates.",
   rachel_speak:
-    "Synthesize natural speech with ElevenLabs (Opus OGG) and send it as a native Telegram voice note to the owner. Default to text replies unless the owner asks for voice or is in an active voice-reply exchange. Match the owner's language (Italian/English) and pass natural spoken prose without Markdown markup. For voice-only turns finish with 'No response needed.'; for hybrid turns pair rachel_speak with concise Markdown text (tables, summaries, links) when both help.",
+    "Synthesize natural speech with ElevenLabs (Opus OGG) and send it as a voice note to the owner on Telegram and the native app at once. Default to text replies unless the owner asks for voice or is in an active voice-reply exchange. Match the owner's language (Italian/English) and pass natural spoken prose without Markdown markup. For voice-only turns finish with 'No response needed.'; for hybrid turns pair rachel_speak with concise Markdown text (tables, summaries, links) when both help.",
 };
 export const toolDefinitions = Object.entries(schemas).map(([name, schema]) => ({
   type: "function",
@@ -111,14 +110,11 @@ export async function executeCapability(
     if (runId && store.get(runId)?.worker_id)
       throw new Error("Return the artifact path to the chief for review and delivery");
     const args = schemas.rachel_artifact.parse(input);
-    return {
-      messageId: await sendArtifact(
-        env.OWNER_TELEGRAM_USER_ID,
-        args.path,
-        args.caption,
-        args.original,
-      ),
-    };
+    return getChannels().hub.sendFile(args.path, {
+      caption: args.caption,
+      original: args.original,
+      runId,
+    });
   }
   if (name === "rachel_speak") {
     if (runId && store.get(runId)?.worker_id)
@@ -130,6 +126,7 @@ export async function executeCapability(
       caption: args.caption,
       voiceId: args.voiceId,
       modelId: args.modelId,
+      runId,
     });
   }
   throw new Error(`Unknown Rachel capability: ${name}`);

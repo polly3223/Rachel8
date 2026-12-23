@@ -50,4 +50,15 @@ describe("envSchema", () => {
     expect(parsed.ANTIGRAVITY_CLI_PATH).toBe("/usr/local/bin/agy");
     expect(parsed.ANTIGRAVITY_REASONING_EFFORT).toBe("xhigh");
   });
+
+  test("keeps the native API off unless it is explicitly enabled", () => {
+    for (const value of [undefined, "", "false", "1"]) {
+      expect(envSchema.parse({ ...VALID_BASE, NATIVE_API_ENABLED: value }).NATIVE_API_ENABLED).toBe(
+        false,
+      );
+    }
+    expect(
+      envSchema.parse({ ...VALID_BASE, NATIVE_API_ENABLED: " True " }).NATIVE_API_ENABLED,
+    ).toBe(true);
+  });
 });

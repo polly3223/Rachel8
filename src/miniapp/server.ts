@@ -8,6 +8,8 @@ import type { AntigravityQuotaSnapshot } from "../ai/antigravity-quota.ts";
 import { logger } from "../lib/logger.ts";
 import { setVoiceReplies } from "../lib/reasoning-effort.ts";
 import type { WorkStore } from "../lib/work-store.ts";
+import { NativeApi, type NativeApiOptions } from "../native/api.ts";
+import type { SocketData } from "../native/realtime.ts";
 import type { ElevenLabsQuota } from "../telegram/voice.ts";
 import { verifyTelegramInitData } from "./auth.ts";
 import { getHubSnapshot, readCanvas } from "./data.ts";
@@ -57,10 +59,13 @@ export interface MiniAppServerOptions {
   heartbeatIntervalMs?: number;
   readVoiceQuota?: () => Promise<ElevenLabsQuota | null>;
   readAntigravityQuota?: () => Promise<AntigravityQuotaSnapshot | null>;
+  /** Enables the versioned /v1 API and WebSocket for native apps on the same server. */
+  native?: NativeApiOptions;
 }
 
 export interface MiniAppServerHandle {
   port: number;
+  native: NativeApi | null;
   close(): Promise<void>;
 }
 
@@ -111,6 +116,7 @@ export async function createMiniAppServer(
   const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
   let closed = false;
   let lastFingerprint = "";
+  let lastCanvasRevision: string | null | undefined;
   let refreshRunning = false;
   let refreshPending = false;
   const watchers: FSWatcher[] = [];
@@ -130,9 +136,11 @@ export async function createMiniAppServer(
       readAntigravityQuota: options.readAntigravityQuota,
     });
 
+  const audience = () => clients.size + (native?.realtime.audience ?? 0);
+
   function removeClient(controller: ReadableStreamDefaultController<Uint8Array>): void {
     clients.delete(controller);
-    if (clients.size === 0) stopLiveLoop();
+    if (audience() === 0) stopLiveLoop();
   }
 
   function broadcastChunk(chunk: Uint8Array): void {
@@ -145,12 +153,23 @@ export async function createMiniAppServer(
     }
   }
 
+  function broadcastSnapshot(snapshot: HubSnapshot): void {
+    broadcastChunk(formatSseEvent("hub", snapshot));
+    if (!native) return;
+    native.publishHub(snapshot);
+    const revision = snapshot.canvas?.revision ?? null;
+    if (lastCanvasRevision !== undefined && revision !== lastCanvasRevision) {
+      native.publishCanvas(snapshot.canvas);
+    }
+    lastCanvasRevision = revision;
+  }
+
   const triggerRefresh = () => {
     refreshAndBroadcast().catch(() => undefined);
   };
 
   async function refreshAndBroadcast(): Promise<void> {
-    if (closed || clients.size === 0) return;
+    if (closed || audience() === 0) return;
     if (refreshRunning) {
       refreshPending = true;
       return;
@@ -160,13 +179,13 @@ export async function createMiniAppServer(
       const { snapshot, fingerprint } = await readSnapshot();
       if (fingerprint !== lastFingerprint) {
         lastFingerprint = fingerprint;
-        broadcastChunk(formatSseEvent("hub", snapshot));
+        broadcastSnapshot(snapshot);
       }
     } catch (error) {
       logger.warn("Mini App live refresh failed", { error: String(error) });
     } finally {
       refreshRunning = false;
-      if (refreshPending && !closed && clients.size > 0) {
+      if (refreshPending && !closed && audience() > 0) {
         refreshPending = false;
         triggerRefresh();
       }
@@ -270,6 +289,7 @@ export async function createMiniAppServer(
       heartbeatTimer = null;
     }
     lastFingerprint = "";
+    lastCanvasRevision = undefined;
   }
 
   function authorize(req: Request): Response | null {
@@ -344,7 +364,7 @@ export async function createMiniAppServer(
             const changedForOthers = lastFingerprint !== "" && fingerprint !== lastFingerprint;
             lastFingerprint = fingerprint;
             if (changedForOthers) {
-              broadcastChunk(formatSseEvent("hub", snapshot));
+              broadcastSnapshot(snapshot);
             } else {
               controller.enqueue(formatSseEvent("hub", snapshot));
             }
@@ -411,12 +431,34 @@ export async function createMiniAppServer(
     });
   }
 
-  const server = Bun.serve({
+  const native: NativeApi | null = options.native
+    ? new NativeApi({
+        ...options.native,
+        ownerId: options.ownerId,
+        store: options.store,
+        sharedDir: options.sharedDir,
+        todosPath: options.todosPath,
+        readSnapshot: async () => (await readSnapshot()).snapshot,
+        refresh: refreshAndBroadcast,
+        onAudienceChange: () => {
+          if (audience() === 0) stopLiveLoop();
+          else if (!pollTimer) {
+            startLiveLoop();
+            triggerRefresh();
+          }
+        },
+      })
+    : null;
+
+  const server = Bun.serve<SocketData>({
     hostname,
     port: options.port,
     idleTimeout: 0,
-    async fetch(req) {
+    maxRequestBodySize: 128 * 1024 * 1024,
+    websocket: native?.websocket ?? { message: () => undefined },
+    async fetch(req, httpServer) {
       const { pathname } = new URL(req.url);
+      if (native && pathname.startsWith("/v1/")) return native.handle(req, httpServer);
       if (req.method === "POST" && pathname === "/api/voice-replies") {
         return handleVoiceRepliesPost(req);
       }
@@ -435,9 +477,11 @@ export async function createMiniAppServer(
 
   return {
     port: server.port ?? options.port,
+    native,
     async close() {
       if (closed) return;
       closed = true;
+      native?.close();
       stopLiveLoop();
       for (const controller of [...clients]) {
         try {

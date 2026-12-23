@@ -5,7 +5,7 @@ import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
 import { logger } from "../lib/logger.ts";
 import { getMcpHub } from "../lib/mcp-hub.ts";
-import { stopWork } from "../lib/runtime.ts";
+import { retryDelivery, stopWork } from "../lib/runtime.ts";
 import { workerBoard } from "../lib/workers.ts";
 import { EFFORT_SET_COMMANDS } from "./commands.ts";
 import { sendChunks } from "./delivery.ts";
@@ -45,7 +45,7 @@ for (const { command, effort } of EFFORT_SET_COMMANDS)
   bot.command(command, (ctx) => handleSetEffort(ctx, effort));
 bot.command("refresh", (ctx) => {
   getStore().enqueue("telegram", String(ctx.chat.id), { messages: [], refresh: true });
-  return ctx.reply("Context refresh queued. I’ll save a handoff before switching threads.");
+  return ctx.reply("Context refresh queued. I'll save a handoff before switching threads.");
 });
 bot.command("status", async (ctx) => {
   const store = getStore();
@@ -104,7 +104,7 @@ bot.command("retry_delivery", (ctx) => {
   const run = getStore().get(id);
   if (!run?.result || run.delivered === -1)
     return ctx.reply("Choose an undelivered result from /status.");
-  getStore().db.run("UPDATE runs SET attempts=0,next_delivery=0 WHERE id=?", [id]);
+  retryDelivery(id);
   return ctx.reply(`Delivery retry queued for #${id}; the work will not run again.`);
 });
 bot.command("answer", (ctx) =>

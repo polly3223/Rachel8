@@ -2,15 +2,35 @@ import { join } from "node:path";
 
 import type { Api } from "grammy";
 
+import { answerConversation } from "../ai/index.ts";
 import { getStore } from "../ai/session-store.ts";
 import { env } from "../config/env.ts";
+import { getChannels } from "../lib/channels.ts";
 import { logger } from "../lib/logger.ts";
+import { retryDelivery, stopWork, wakeRuntime } from "../lib/runtime.ts";
+import type { NativeApiOptions } from "../native/api.ts";
+import { steerOrQueue } from "../telegram/handlers/message.ts";
 import { createMiniAppServer, type MiniAppServerHandle } from "./server.ts";
 
 let handle: MiniAppServerHandle | null = null;
 
+function nativeOptions(): NativeApiOptions | undefined {
+  if (!env.NATIVE_API_ENABLED) return undefined;
+  return {
+    ...getChannels(),
+    steer: steerOrQueue,
+    answer: answerConversation,
+    stop: stopWork,
+    resume: (id) => getStore().resume(id),
+    retryDelivery,
+    wake: wakeRuntime,
+    echoToTelegram: env.NATIVE_ECHO_TO_TELEGRAM,
+  };
+}
+
+/** One loopback server for both the Telegram Mini App and the native API; either can be enabled. */
 export async function startMiniApp(api: Api): Promise<void> {
-  if (!env.MINIAPP_URL) return;
+  if (!(env.MINIAPP_URL || env.NATIVE_API_ENABLED)) return;
   if (handle) return;
 
   const todosPath =
@@ -25,9 +45,15 @@ export async function startMiniApp(api: Api): Promise<void> {
     store: getStore(),
     model: env.ANTIGRAVITY_MODEL ?? "gemini-4-neon",
     defaultEffort: env.ANTIGRAVITY_REASONING_EFFORT,
+    native: nativeOptions(),
   });
 
-  logger.info("Mini App server started", { port: handle.port, url: env.MINIAPP_URL });
+  logger.info("Hub server started", {
+    port: handle.port,
+    miniApp: env.MINIAPP_URL ?? "disabled",
+    nativeApi: env.NATIVE_API_ENABLED ? "enabled" : "disabled",
+  });
+  if (!env.MINIAPP_URL) return;
 
   await api
     .setChatMenuButton({

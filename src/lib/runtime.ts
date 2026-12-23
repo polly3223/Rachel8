@@ -7,18 +7,22 @@ import {
 import { getStore } from "../ai/session-store.ts";
 import type { Input } from "../ai/turn.ts";
 import { env } from "../config/env.ts";
-import { sendArtifact, sendChunks, sendText, telegram } from "../telegram/delivery.ts";
+import { sendArtifact, sendText, telegram } from "../telegram/delivery.ts";
 import {
   buildInput,
   type Incoming,
   incomingFor,
   releaseIncoming,
 } from "../telegram/handlers/message.ts";
+import { enableTelegramMediaMirror } from "../telegram/mirror.ts";
+import { getChannels } from "./channels.ts";
+import { logger } from "./logger.ts";
 import { executeShellTask, WorkRunner } from "./tasks.ts";
 import type { Task, Work, WorkStore } from "./work-store.ts";
 import { getWorker, workerReviewInput } from "./workers.ts";
 
 let runner: WorkRunner | undefined;
+let outbox: ReturnType<typeof setInterval> | undefined;
 
 async function buildRunInput(
   store: WorkStore,
@@ -45,19 +49,23 @@ async function buildRunInput(
   return input;
 }
 
-function buildTelegramCallbacks(chat: number | undefined) {
-  if (!chat) return {};
+/** Interactive callbacks reach every channel at once and never hold the turn on a slow one. */
+function buildOwnerCallbacks(run: Work) {
+  if (run.kind !== "telegram") return {};
+  const { hub } = getChannels();
   let lastProgress = 0;
   return {
     onProgress: async (text: string) => {
       if (Date.now() - lastProgress < 5000) return;
       lastProgress = Date.now();
-      await sendChunks(chat, text).catch(() => undefined);
+      await hub
+        .sendMessage(text, { kind: "progress", runId: run.id, retry: false })
+        .catch(() => undefined);
     },
     onQuestion: async (text: string, choices: string[]) => {
-      await sendChunks(
-        chat,
+      await hub.sendMessage(
         `${text}${choices.length ? `\n${choices.map((c) => `- ${c}`).join("\n")}` : ""}\n\nReply with /answer followed by your answer.`,
+        { kind: "question", runId: run.id },
       );
     },
   };
@@ -74,7 +82,7 @@ async function executeWorkRun(store: WorkStore, run: Work, signal: AbortSignal) 
     const incoming = run.kind === "telegram" ? incomingFor(run.id, run.body) : undefined;
     if (incoming?.refresh) {
       await refreshConversationContext(run.key, { signal, runId: run.id });
-      return { text: "Fresh context loaded — ready and light again." };
+      return { text: "Fresh context loaded: ready and light again." };
     }
     const input = await buildRunInput(store, run, body, incoming, signal);
     const chat = run.kind === "telegram" ? Number(run.key) : undefined;
@@ -86,7 +94,7 @@ async function executeWorkRun(store: WorkStore, run: Work, signal: AbortSignal) 
     return await generate(run.key, input, {
       runId: run.id,
       signal,
-      ...buildTelegramCallbacks(chat),
+      ...buildOwnerCallbacks(run),
     });
   } finally {
     clearInterval(typing);
@@ -96,14 +104,46 @@ async function executeWorkRun(store: WorkStore, run: Work, signal: AbortSignal) 
 
 export function startRuntime(): void {
   const store = getStore();
+  const { hub, media, timeline } = getChannels();
   runner = new WorkRunner(store, {
     owner: env.OWNER_TELEGRAM_USER_ID,
     steer: (key, text) => steerConversation(key, { text }),
     send: (item) =>
-      item.path ? sendArtifact(item.chat, item.path) : sendText(item.chat, item.text ?? ""),
+      hub.telegramSend(item.chat, () =>
+        item.path ? sendArtifact(item.chat, item.path) : sendText(item.chat, item.text ?? ""),
+      ),
     execute: (run, signal) => executeWorkRun(store, run, signal),
+    publish: (run) => hub.publishRun(run),
+    onSent: (run, part) => hub.recordRunPart(run, part),
+    onSendFailed: (run, error) => hub.recordRunFailure(run, error),
   });
   runner.start();
+  timeline.pruneEvents();
+  enableTelegramMediaMirror();
+  media
+    .cleanupStaleUploads()
+    .catch((error) => logger.warn("Upload cleanup failed", { error: String(error) }));
+  outbox = setInterval(() => {
+    hub.retryDue().catch((error) => logger.warn("Outbox retry failed", { error: String(error) }));
+  }, 5_000);
+}
+
+/** Start newly accepted native work immediately instead of waiting for the next tick. */
+export function wakeRuntime(): void {
+  runner?.tick();
+}
+
+/** Resend a saved result on every channel that has not received it; the work never runs again. */
+export function retryDelivery(id: number): void {
+  const store = getStore();
+  const run = store.get(id);
+  if (!run?.result || (run.delivered === -1 && run.native_delivered === -1))
+    throw new Error("Choose an undelivered result");
+  store.db.run(
+    "UPDATE runs SET attempts=0,next_delivery=0,native_attempts=0,native_next=0 WHERE id=?",
+    [id],
+  );
+  getChannels().hub.resetRunDelivery(id);
 }
 
 export function stopWork(id: number): void {
@@ -115,7 +155,9 @@ export function stopWork(id: number): void {
 
 export async function shutdownRuntime(): Promise<void> {
   shutdownAI();
+  clearInterval(outbox);
   await runner?.shutdown();
+  await getChannels().hub.drain();
   try {
     getStore().db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   } catch {

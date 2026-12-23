@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { Cron } from "croner";
 import { z } from "zod";
 
+import { ensureNativeSchema, ensureRunPublicationColumns } from "./native-schema.ts";
 import { parseAgentTaskContext } from "./task-context.ts";
 import { assertWorkerCapacity, getWorker, reviewWorkerResult } from "./workers.ts";
 
@@ -55,6 +56,9 @@ export interface Work {
   started_at: number | null;
   checkpoint: string | null;
   worker_id: number | null;
+  native_delivered: number;
+  native_attempts: number;
+  native_next: number;
 }
 export interface Output {
   text: string;
@@ -174,6 +178,8 @@ export class WorkStore {
     const runColumns = this.db.query("PRAGMA table_info(runs)").all() as { name: string }[];
     if (!runColumns.some((c) => c.name === "worker_id"))
       this.db.exec("ALTER TABLE runs ADD COLUMN worker_id INTEGER");
+    ensureNativeSchema(this.db);
+    ensureRunPublicationColumns(this.db);
     const sessionColumns = this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[];
     if (!sessionColumns.some((c) => c.name === "memory_hash"))
       this.db.exec("ALTER TABLE sessions ADD COLUMN memory_hash TEXT");
@@ -370,6 +376,15 @@ export class WorkStore {
         "SELECT * FROM runs WHERE result IS NOT NULL AND delivered>=0 AND attempts<6 ORDER BY id",
       )
       .all() as Work[];
+  }
+  /** Native publication is tracked apart from Telegram so neither channel can hold up the other. */
+  pendingPublication(now = Date.now()): Work[] {
+    return this.db
+      .query(
+        `SELECT * FROM runs WHERE result IS NOT NULL AND native_delivered=0 AND native_attempts<6
+         AND native_next<=? AND worker_id IS NULL ORDER BY id`,
+      )
+      .all(now) as Work[];
   }
   progress(id: number, activity: string, usage?: unknown): void {
     this.db.run("UPDATE runs SET activity=?,heartbeat=?,usage=COALESCE(?,usage) WHERE id=?", [

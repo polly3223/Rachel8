@@ -38,3 +38,7 @@ dist/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Native macOS app
+apps/macos/.build/
+*.app
